@@ -18,3 +18,8 @@ debug = "line-tables-only"
 inherits = "release"
 lto = false
 codegen-units = 16
+
+# Dependencies carried with a fix. Each one says in its own source (search for "wisp:") what
+# changed and why; docs/perf has the reading that justified it.
+[patch.crates-io]
+fontique = { path = "vendor/fontique" }
