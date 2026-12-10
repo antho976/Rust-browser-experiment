@@ -1,0 +1,32 @@
+[package]
+name = "wisp"
+version = "0.0.1"
+edition.workspace = true
+publish = false
+description = "A browser built to use as little CPU and memory as it can"
+
+[features]
+default = ["mimalloc"]
+# The allocator is a measured choice: see docs/perf.
+mimalloc = ["dep:mimalloc"]
+# Print Blitz's own breakdown of every style-and-layout pass (diagnosis only).
+phase-times = ["blitz-dom/log-phase-times"]
+# A sampling profiler inside the process, for machines where `perf` is not allowed:
+# WISP_PROFILE=out.svg writes a flame graph and prints the hottest functions.
+profile = ["dep:pprof"]
+
+[dependencies]
+blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["svg", "woff", "system-fonts", "floats", "text-transform-icu"] }
+blitz-html = { version = "=0.3.0-beta.7", default-features = false }
+blitz-net = { version = "=0.3.0-beta.7", default-features = false, features = ["http2", "cookies"] }
+blitz-paint = { version = "=0.3.0-beta.7", default-features = false, features = ["svg"] }
+blitz-traits = { version = "=0.3.0-beta.7", default-features = false }
+anyrender = "0.16.0"
+anyrender_vello_cpu = "0.20.0"
+peniko = "0.6.0"
+png = "0.18"
+tokio = { version = "1.42", features = ["rt-multi-thread"] }
+url = "2.5"
+libc = "0.2"
+pprof = { version = "0.15", features = ["flamegraph"], optional = true }
+mimalloc = { version = "0.1.48", optional = true, default-features = false }
