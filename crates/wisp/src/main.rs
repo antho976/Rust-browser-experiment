@@ -6,6 +6,7 @@ mod page;
 #[cfg(feature = "profile")]
 mod profile;
 mod stats;
+mod text;
 mod window;
 
 use std::process::ExitCode;

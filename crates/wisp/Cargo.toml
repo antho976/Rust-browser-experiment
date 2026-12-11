@@ -16,20 +16,21 @@ phase-times = ["blitz-dom/log-phase-times"]
 profile = ["dep:pprof"]
 
 [dependencies]
-blitz-dom = { version = "=0.3.0-beta.7", default-features = false, features = ["svg", "woff", "system-fonts", "floats", "text-transform-icu"] }
-blitz-html = { version = "=0.3.0-beta.7", default-features = false }
-blitz-net = { version = "=0.3.0-beta.7", default-features = false, features = ["http2", "cookies"] }
-blitz-paint = { version = "=0.3.0-beta.7", default-features = false, features = ["svg"] }
-blitz-traits = { version = "=0.3.0-beta.7", default-features = false }
+blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["svg", "woff", "system-fonts", "floats", "text-transform-icu"] }
+blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false }
+blitz-net = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["http2", "cookies"] }
+blitz-paint = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["svg"] }
+blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false }
 anyrender = "0.16.0"
 anyrender_vello_cpu = { version = "0.20.0", features = ["softbuffer_window_renderer"] }
-blitz-shell = { version = "=0.3.0-beta.7", default-features = false }
+blitz-shell = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["winit"] }
 keyboard-types = "0.8"
 winit = "=0.31.0-beta.5"
 peniko = "0.6.0"
 png = "0.18"
 tokio = { version = "1.42", features = ["rt-multi-thread"] }
 url = "2.5"
+encoding_rs = "0.8"
 libc = "0.2"
 pprof = { version = "0.15", features = ["flamegraph"], optional = true }
 mimalloc = { version = "0.1.48", optional = true, default-features = false }

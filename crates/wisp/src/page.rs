@@ -112,8 +112,8 @@ impl Loader {
         times.fetch_ms = ms(t);
 
         let t = Instant::now();
-        let html = String::from_utf8_lossy(&body);
-        let mut document = HtmlDocument::from_html(
+        let html = crate::text::decode(&body);
+        let mut document = HtmlDocument::from_markup(
             &html,
             DocumentConfig {
                 base_url: Some(final_url.clone()),

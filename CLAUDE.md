@@ -45,7 +45,7 @@ opens it on their own screen, or asks for it.
 Borrow engine parts; rewrite one only when a profile says it is the cost. A dependency that
 needs a fix is copied into `vendor/`, patched in through `[patch.crates-io]`, with the change
 marked `wisp:` in its source and the measurement in `docs/perf/`. The Blitz crates are pinned
-to one exact version: move them together.
+to one git revision (its JavaScript binding is not published): move them together.
 
 ## Commits
 
