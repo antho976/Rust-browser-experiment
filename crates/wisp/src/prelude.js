@@ -121,8 +121,19 @@
     "HTMLTitleElement HTMLUListElement HTMLVideoElement HTMLUnknownElement SVGSVGElement " +
     "ShadowRoot NodeList HTMLCollection"
   ).split(" "), true);
-  onDemand("interfaces", ("CDATASection ProcessingInstruction DocumentType Attr NamedNodeMap DOMTokenList " +
+  onDemand("interfaces", ("CDATASection ProcessingInstruction DocumentType Attr " +
     "CSSStyleDeclaration MediaQueryList Location History Navigator Screen Performance Storage").split(" "));
+  onDemand("lists", ["DOMTokenList"]);
+  onDemand("attributes", ["NamedNodeMap"]);
+  members(Element.prototype, "lists", "element", "classList relList");
+  {
+    // The bindings' `attributes` is a plain array: the part gives it its methods.
+    const plain = Object.getOwnPropertyDescriptor(Element.prototype, "attributes").get;
+    Object.defineProperty(Element.prototype, "attributes", {
+      configurable: true, enumerable: true,
+      get() { return part("attributes").attributes(this, plain.call(this)); },
+    });
+  }
   onDemand("events", ("WheelEvent DragEvent CompositionEvent ProgressEvent MessageEvent PromiseRejectionEvent " +
     "ClipboardEvent StorageEvent ToggleEvent").split(" "));
   members(Document.prototype, "page", "document", "cookie");

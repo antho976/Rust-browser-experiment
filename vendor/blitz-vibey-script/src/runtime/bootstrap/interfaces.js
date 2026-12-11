@@ -141,70 +141,8 @@
         globalThis.Element = makeInterface("Element", elementProto);
         globalThis.HTMLElement = globalThis.Element;
 
-        // `classList` (DOMTokenList), backed by the `class` attribute
-        Object.defineProperty(elementProto, "classList", {
-            configurable: true,
-            get() {
-                const el = this;
-                const classes = () =>
-                    (el.getAttribute("class") || "").split(/\s+/).filter(Boolean);
-                const write = (list) => el.setAttribute("class", list.join(" "));
-                return {
-                    add(...names) {
-                        const list = classes();
-                        for (const name of names.map(String)) {
-                            if (!list.includes(name)) list.push(name);
-                        }
-                        write(list);
-                    },
-                    remove(...names) {
-                        const removed = names.map(String);
-                        write(classes().filter((name) => !removed.includes(name)));
-                    },
-                    toggle(name, force) {
-                        name = String(name);
-                        const list = classes();
-                        const has = list.includes(name);
-                        const shouldHave = force !== undefined ? Boolean(force) : !has;
-                        if (shouldHave && !has) list.push(name);
-                        if (!shouldHave && has) list.splice(list.indexOf(name), 1);
-                        write(list);
-                        return shouldHave;
-                    },
-                    replace(token, newToken) {
-                        token = String(token);
-                        newToken = String(newToken);
-                        const list = classes();
-                        if (!list.includes(token)) return false;
-                        const first = list.findIndex((name) => name === token || name === newToken);
-                        write(list.flatMap((name, index) => {
-                            if (index === first) return [newToken];
-                            return name === token || name === newToken ? [] : [name];
-                        }));
-                        return true;
-                    },
-                    contains(name) {
-                        return classes().includes(String(name));
-                    },
-                    item(index) {
-                        return classes()[index] ?? null;
-                    },
-                    get length() {
-                        return classes().length;
-                    },
-                    get value() {
-                        return el.getAttribute("class") || "";
-                    },
-                    toString() {
-                        return el.getAttribute("class") || "";
-                    },
-                    forEach(callback, thisArg) {
-                        classes().forEach(callback, thisArg);
-                    },
-                };
-            },
-        });
-
+        // wisp: `classList` is the embedder's (Wisp: prelude/lists.js). Upstream's made an
+        // object and ten functions on every read, and could not be iterated.
         // `dataset` (DOMStringMap), backed by `data-*` attributes
         Object.defineProperty(elementProto, "dataset", {
             configurable: true,

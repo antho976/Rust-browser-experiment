@@ -30,7 +30,7 @@
   }
   // These name nothing that can be told apart yet: nothing is an instance of them.
   for (const name of ("HTMLUnknownElement SVGSVGElement ShadowRoot NodeList HTMLCollection CDATASection " +
-      "ProcessingInstruction DocumentType Attr NamedNodeMap DOMTokenList CSSStyleDeclaration MediaQueryList").split(" ")) make(name);
+      "ProcessingInstruction DocumentType Attr CSSStyleDeclaration MediaQueryList").split(" ")) make(name);
   // And these name one object each, or two.
   const only = {
     Location: () => [location], History: () => [history], Navigator: () => [navigator], Screen: () => [screen],

@@ -86,8 +86,11 @@ renders without playback.
 Started 2026-12-11; the list and where each site stands is in `docs/perf/SITES-2026-12-11.md`.
 Done so far: a current `User-Agent`, import maps and `import.meta.url`, `fetch()` with
 methods, headers and bodies under a same-origin rule (CORS, no cookies across origins),
-`XMLHttpRequest`, `AbortController`, `EventTarget`, `TreeWalker`, attributes as properties.
-Next: custom elements that come to life, `MutationObserver` that reports.
+`XMLHttpRequest`, `AbortController`, `EventTarget`, `TreeWalker`, attributes as properties;
+then custom elements that come to life, a `MutationObserver` that reports, scripts a script
+adds, `Range`, and the DOM's prototypes as pages expect them. YouTube's home page builds its
+masthead; nothing below it yet. Next: the four names both pages still stop on, then a
+profile of YouTube's page, which takes 15 s and 476 MiB to get that far.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -185,6 +188,15 @@ Things the readings showed and nobody has explained or acted on yet.
 - `--stats` reads memory without collecting the engine's garbage first, so a small change in
   script can move the reading by more than it holds. A reading after a forced collection
   would be the steadier number to compare builds by.
+- YouTube's home page costs 15 s of CPU and 476 MiB with only its masthead built
+  (`docs/perf/SITES-2026-12-11.md`). Not profiled.
+- Scripts a page adds run in the order added, so one slow script holds back the ones after
+  it that did not need it. Running them as they arrive, except where the page asks for
+  order (`async = false`), is untried.
+- The window counts a page's script errors once, after the parser's scripts; only a headless
+  load counts the later ones. `script_ms` likewise covers only the parser's scripts.
+- A script element made with `createElement` and never put in the page is looked at again on
+  every insertion for as long as it exists.
 - The disk cache has no size limit and nothing evicts from it.
 - A scripted page with a repeating timer makes a headless load wait 250 ms (it runs timers
   that far ahead, then stops). Cold-load times of such pages include that wait.

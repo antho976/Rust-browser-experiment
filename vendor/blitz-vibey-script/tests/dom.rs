@@ -1086,37 +1086,9 @@ fn file_document_can_load_sibling_file_urls() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn class_list_replace() {
-    let doc = doc_from_html(
-        r#"
-        <html><body>
-            <div id="el" class="a b c"></div>
-            <div id="out"></div>
-            <script>
-                const el = document.getElementById("el");
-                const r1 = el.classList.replace("b", "x");
-                const c1 = el.className;
-                const r2 = el.classList.replace("missing", "y");
-                const c2 = el.className;
-                // Replacing when newToken is already present collapses at the earlier position.
-                const r3 = el.classList.replace("c", "a");
-                const c3 = el.className;
-                el.className = "a b c";
-                const r4 = el.classList.replace("a", "c");
-                const c4 = el.className;
-                document.getElementById("out").textContent = [
-                    r1, c1, r2, c2, r3, c3, r4, c4,
-                ].join("|");
-            </script>
-        </body></html>
-        "#,
-    );
-    assert_eq!(
-        text_of_selector(&doc, "#out"),
-        "true|a x c|false|a x c|true|a x|true|c b"
-    );
-}
+// wisp: upstream's `class_list_replace` stood here. `classList` is no longer the bindings'
+// (see bootstrap/interfaces.js); Wisp's own is tested in its window tests
+// (`the_words_of_a_class_and_the_attributes_by_name`).
 
 #[test]
 fn submit_event_cancelable_in_js() {

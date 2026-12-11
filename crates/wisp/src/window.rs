@@ -2504,6 +2504,39 @@ mod tests {
     }
 
     #[test]
+    fn the_words_of_a_class_and_the_attributes_by_name() {
+        let (mut browser, path) = browser(
+            "<!doctype html><body><p id='p' class='a b  a' data-kind='x' title='T'>text</p><link id='l' rel='stylesheet icon'>\
+             <p id='out'>-</p><script>\
+               const p = document.getElementById('p');\
+               const list = p.classList;\
+               const seen = [list === p.classList, list instanceof DOMTokenList, list.length, [...list].join('+'), list.contains('b')];\
+               list.add('c', 'a');\
+               list.remove('b');\
+               seen.push(p.className, list.toggle('d'), list.toggle('d'), list.toggle('e', true), list.replace('a', 'z'), list.value, list.item(0), String(list));\
+               let refused = 'accepted'; try { list.add('two words'); } catch (error) { refused = error.name; }\
+               const words = []; list.forEach((word) => words.push(word)); for (const word of list.values()) words.push(word);\
+               p.classList = 'x y';\
+               seen.push(refused, words.join(''), p.className, document.getElementById('l').relList.supports('stylesheet'), document.getElementById('l').relList.contains('icon'));\
+               const map = p.attributes;\
+               seen.push(map instanceof NamedNodeMap, map.length, map.getNamedItem('data-kind').value, String(map.getNamedItem('none')), map.item(0).name,\
+                 map.title.value, [...map].map((attribute) => attribute.name).join(','), map.id.ownerElement === p);\
+               map.removeNamedItem('title');\
+               seen.push(p.hasAttribute('title'));\
+               document.getElementById('out').textContent = seen.join(' ');\
+             </script>",
+        );
+        wait_for_text(
+            &mut browser,
+            "out",
+            "true true 2 a+b true a c true false true true z c e z z c e InvalidCharacterError zcezce x y true true \
+             true 4 x null id T id,class,data-kind,title true false",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn a_custom_element_comes_to_life() {
         // `kept` is what a page's polyfill does: it keeps the DOM's own function from before
         // anything is defined, and calls that. The element must hear of it all the same.

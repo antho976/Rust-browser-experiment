@@ -303,6 +303,8 @@ fn prelude_part(name: &str) -> Option<&'static str> {
         "observers" => include_str!("prelude/observers.js"),
         "reactions" => include_str!("prelude/reactions.js"),
         "range" => include_str!("prelude/range.js"),
+        "lists" => include_str!("prelude/lists.js"),
+        "attributes" => include_str!("prelude/attributes.js"),
         "interfaces" => include_str!("prelude/interfaces.js"),
         "xhr" => include_str!("prelude/xhr.js"),
         "walker" => include_str!("prelude/walker.js"),

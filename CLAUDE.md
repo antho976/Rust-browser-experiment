@@ -47,7 +47,10 @@ is for diagnosis only.
 Look at what it painted: `target/release/wisp --headless --screenshot out.png <page>` and read
 the PNG. A change that alters rendering says so; one that should not is checked by comparing
 screenshots byte for byte. Ask a page's scripts what they see with
-`--headless --eval '<js>' <page>`.
+`--headless --eval '<js>' <page>`. `WISP_JS_LOG=1` prints every script error of a headless
+load with its stack, and gives them to the `--eval` expression as `wispErrors`: a site that
+serves different code on each load has to be asked about its errors in the load that had
+them.
 
 ## Performance is the point
 
