@@ -1,6 +1,8 @@
 //! The `Node` (and `CharacterData`) prototypes: tree structure, tree mutation,
 //! text content and event listener registration.
 
+// wisp: telling the script side what changed
+use super::reactions;
 use blitz_dom::NodeId;
 use blitz_dom::node::NodeData;
 use boa_engine::object::JsObject;
@@ -241,21 +243,37 @@ pub(crate) fn set_text_content(
         )
     };
 
-    let mut doc = ctx.doc.borrow_mut();
-    let mut mutr = doc.mutate();
-    if is_text_like {
-        mutr.set_node_text(node_id, &text);
+    // wisp: what is about to go, for whoever watches
+    let old = reactions::text_before(&ctx, node_id);
+    let gone = if is_text_like {
+        Vec::new()
     } else {
-        // Detach (rather than drop) any existing children so that JS wrappers
-        // referencing them remain valid.
-        for child_id in mutr.child_ids(node_id) {
-            mutr.remove_node(child_id);
-        }
-        if !text.is_empty() {
-            let text_id = mutr.create_text_node(&text);
-            mutr.append_children(node_id, &[text_id]);
+        reactions::leaving(&ctx, &reactions::children(&ctx, node_id))
+    };
+    let mut came = Vec::new();
+    {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        if is_text_like {
+            mutr.set_node_text(node_id, &text);
+        } else {
+            // Detach (rather than drop) any existing children so that JS wrappers
+            // referencing them remain valid.
+            for child_id in mutr.child_ids(node_id) {
+                mutr.remove_node(child_id);
+            }
+            if !text.is_empty() {
+                let text_id = mutr.create_text_node(&text);
+                mutr.append_children(node_id, &[text_id]);
+                came.push(text_id);
+            }
         }
     }
+    if let Some(old) = old {
+        reactions::text(&ctx, node_id, old);
+    }
+    reactions::left(&ctx, gone);
+    reactions::joined(&ctx, node_id, &came);
     Ok(JsValue::undefined())
 }
 
@@ -265,7 +283,8 @@ fn node_value(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<
     let doc = ctx.doc.borrow();
     match doc.get_node(node_id).map(|node| &node.data) {
         Some(NodeData::Text(data)) => Ok(js_str(&data.content)),
-        Some(NodeData::Comment { .. }) => Ok(js_str("")),
+        // wisp: a comment has text too (templating libraries leave themselves marks in it)
+        Some(NodeData::Comment { contents }) => Ok(js_str(contents)),
         _ => Ok(JsValue::null()),
     }
 }
@@ -274,8 +293,11 @@ fn set_node_value(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let text = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().set_node_text(node_id, &text);
+    let old = reactions::text_before(&ctx, node_id);
+    ctx.doc.borrow_mut().mutate().set_node_text(node_id, &text);
+    if let Some(old) = old {
+        reactions::text(&ctx, node_id, old);
+    }
     Ok(JsValue::undefined())
 }
 
@@ -295,6 +317,7 @@ fn append_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let child_id = arg_node_id(args, 0)?;
     // Inserting a DocumentFragment moves its children
     let node_ids = insertable_node_ids(&ctx, child_id);
+    let gone = reactions::leaving(&ctx, &node_ids);
 
     let mut doc = ctx.doc.borrow_mut();
     let mut mutr = doc.mutate();
@@ -304,6 +327,8 @@ fn append_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     mutr.append_children(parent_id, &node_ids);
     drop(mutr);
     drop(doc);
+    reactions::left(&ctx, gone);
+    reactions::joined(&ctx, parent_id, &node_ids);
 
     Ok(args[0].clone())
 }
@@ -328,6 +353,7 @@ fn insert_before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
 
     // Inserting a DocumentFragment moves its children
     let node_ids = insertable_node_ids(&ctx, new_id);
+    let gone = reactions::leaving(&ctx, &node_ids);
 
     let mut doc = ctx.doc.borrow_mut();
     let mut mutr = doc.mutate();
@@ -338,6 +364,8 @@ fn insert_before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         }
         _ => mutr.append_children(parent_id, &node_ids),
     }
+    reactions::left(&ctx, gone);
+    reactions::joined(&ctx, parent_id, &node_ids);
     Ok(args[0].clone())
 }
 
@@ -346,10 +374,12 @@ fn remove_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let _parent_id = this_node_id(this)?;
     let child_id = arg_node_id(args, 0)?;
 
+    let gone = reactions::leaving(&ctx, &[child_id]);
     let mut doc = ctx.doc.borrow_mut();
     // Note: the node is detached rather than dropped so that JS wrappers
     // referencing it (or its descendants) remain valid.
     doc.mutate().remove_node(child_id);
+    reactions::left(&ctx, gone);
     Ok(args[0].clone())
 }
 
@@ -384,12 +414,17 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     if new_id != old_id {
         // Inserting a DocumentFragment moves its children
         let node_ids = insertable_node_ids(&ctx, new_id);
+        let mut going = node_ids.clone();
+        going.push(old_id);
+        let gone = reactions::leaving(&ctx, &going);
 
         let mut doc = ctx.doc.borrow_mut();
         let mut mutr = doc.mutate();
         detach_all(&mut mutr, &node_ids);
         mutr.insert_nodes_before(old_id, &node_ids);
         mutr.remove_node(old_id);
+        reactions::left(&ctx, gone);
+        reactions::joined(&ctx, parent_id, &node_ids);
     }
     Ok(args[1].clone())
 }
@@ -397,11 +432,13 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
 fn remove(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
+    let gone = reactions::leaving(&ctx, &[node_id]);
     let mut doc = ctx.doc.borrow_mut();
     let mut mutr = doc.mutate();
     if mutr.node_has_parent(node_id) {
         mutr.remove_node(node_id);
     }
+    reactions::left(&ctx, gone);
     Ok(JsValue::undefined())
 }
 
@@ -475,8 +512,10 @@ pub(crate) fn append(this: &JsValue, args: &[JsValue], context: &mut Context) ->
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().append_children(parent_id, &node_ids);
+    let gone = reactions::leaving(&ctx, &node_ids);
+    ctx.doc.borrow_mut().mutate().append_children(parent_id, &node_ids);
+    reactions::left(&ctx, gone);
+    reactions::joined(&ctx, parent_id, &node_ids);
     Ok(JsValue::undefined())
 }
 
@@ -488,8 +527,10 @@ pub(crate) fn prepend(
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().prepend_nodes(parent_id, &node_ids);
+    let gone = reactions::leaving(&ctx, &node_ids);
+    ctx.doc.borrow_mut().mutate().prepend_nodes(parent_id, &node_ids);
+    reactions::left(&ctx, gone);
+    reactions::joined(&ctx, parent_id, &node_ids);
     Ok(JsValue::undefined())
 }
 
@@ -501,8 +542,13 @@ pub(crate) fn replace_children(
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().replace_children(parent_id, &node_ids);
+    let mut going = reactions::children(&ctx, parent_id);
+    let coming: Vec<NodeId> = node_ids.iter().copied().filter(|id| !going.contains(id)).collect();
+    going.extend(coming);
+    let gone = reactions::leaving(&ctx, &going);
+    ctx.doc.borrow_mut().mutate().replace_children(parent_id, &node_ids);
+    reactions::left(&ctx, gone);
+    reactions::joined(&ctx, parent_id, &node_ids);
     Ok(JsValue::undefined())
 }
 
@@ -510,8 +556,13 @@ fn before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<J
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().before_node(anchor_id, &node_ids);
+    let parent = reactions::parent_of(&ctx, anchor_id);
+    let gone = reactions::leaving(&ctx, &node_ids);
+    ctx.doc.borrow_mut().mutate().before_node(anchor_id, &node_ids);
+    reactions::left(&ctx, gone);
+    if let Some(parent) = parent {
+        reactions::joined(&ctx, parent, &node_ids);
+    }
     Ok(JsValue::undefined())
 }
 
@@ -519,8 +570,13 @@ fn after(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().after_node(anchor_id, &node_ids);
+    let parent = reactions::parent_of(&ctx, anchor_id);
+    let gone = reactions::leaving(&ctx, &node_ids);
+    ctx.doc.borrow_mut().mutate().after_node(anchor_id, &node_ids);
+    reactions::left(&ctx, gone);
+    if let Some(parent) = parent {
+        reactions::joined(&ctx, parent, &node_ids);
+    }
     Ok(JsValue::undefined())
 }
 
@@ -528,8 +584,15 @@ fn replace_with(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().replace_with_nodes(anchor_id, &node_ids);
+    let parent = reactions::parent_of(&ctx, anchor_id);
+    let mut going = node_ids.clone();
+    going.push(anchor_id);
+    let gone = reactions::leaving(&ctx, &going);
+    ctx.doc.borrow_mut().mutate().replace_with_nodes(anchor_id, &node_ids);
+    reactions::left(&ctx, gone);
+    if let Some(parent) = parent {
+        reactions::joined(&ctx, parent, &node_ids);
+    }
     Ok(JsValue::undefined())
 }
 
@@ -595,6 +658,7 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
         }
     };
 
+    reactions::made(&ctx, new_node_id);
     Ok(node_wrapper(&ctx, new_node_id, context).into())
 }
 

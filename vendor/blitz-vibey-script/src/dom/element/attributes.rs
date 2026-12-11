@@ -26,13 +26,21 @@ pub(crate) fn read_attr(ctx: &DomCtx, node_id: NodeId, name: &str) -> Option<Str
 }
 
 pub(crate) fn write_attr(ctx: &DomCtx, node_id: NodeId, name: &str, value: &str) {
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().set_attribute(node_id, attr_name(name), value);
+    // wisp: and tell whoever watches
+    let old = crate::dom::reactions::attribute_before(ctx, node_id, name);
+    ctx.doc.borrow_mut().mutate().set_attribute(node_id, attr_name(name), value);
+    if let Some(old) = old {
+        crate::dom::reactions::attribute(ctx, node_id, name, old);
+    }
 }
 
 pub(super) fn clear_attr(ctx: &DomCtx, node_id: NodeId, name: &str) {
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().clear_attribute(node_id, attr_name(name));
+    let old = crate::dom::reactions::attribute_before(ctx, node_id, name);
+    ctx.doc.borrow_mut().mutate().clear_attribute(node_id, attr_name(name));
+    // wisp: removing what was not there changed nothing
+    if let Some(Some(old)) = old {
+        crate::dom::reactions::attribute(ctx, node_id, name, Some(old));
+    }
 }
 
 pub(super) fn attr_getter(name: &str, this: &JsValue, context: &mut Context) -> JsResult<JsValue> {

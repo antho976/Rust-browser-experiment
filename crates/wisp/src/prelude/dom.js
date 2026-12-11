@@ -44,5 +44,31 @@
     },
     normalize() {},
   };
-  return { element: Object.getOwnPropertyDescriptors(element), node: Object.getOwnPropertyDescriptors(node) };
+  // There is one document. What `createHTMLDocument` gives back is a stand-in that makes its
+  // nodes in the real one and keeps a small tree of its own, which is what a script that
+  // wants "somewhere else to parse into" uses it for.
+  const standIn = (title) => {
+    const html = document.createElement("html");
+    const head = html.appendChild(document.createElement("head"));
+    const body = html.appendChild(document.createElement("body"));
+    const made = {
+      documentElement: html, head, body, nodeType: 9, title: String(title ?? ""), defaultView: null,
+      implementation: null,
+      querySelector: (selector) => html.querySelector(selector),
+      querySelectorAll: (selector) => html.querySelectorAll(selector),
+      getElementById: (id) => html.querySelector("#" + CSS.escape(String(id))),
+    };
+    for (const name of ["createElement", "createElementNS", "createTextNode", "createComment", "createDocumentFragment", "importNode", "adoptNode"]) {
+      made[name] = (...args) => document[name](...args);
+    }
+    return made;
+  };
+  const whole = {
+    get implementation() { return { hasFeature: () => true, createHTMLDocument: standIn }; },
+  };
+  return {
+    element: Object.getOwnPropertyDescriptors(element),
+    node: Object.getOwnPropertyDescriptors(node),
+    document: Object.getOwnPropertyDescriptors(whole),
+  };
 })()

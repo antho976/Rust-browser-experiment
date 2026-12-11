@@ -2330,6 +2330,230 @@ mod tests {
     }
 
     #[test]
+    fn what_a_page_checks_before_it_starts_is_there() {
+        // What YouTube's first scripts ask for: when the page began (the old way), somewhere
+        // else to parse into, the DOM's interfaces by name, and one `addEventListener` to
+        // replace, which the window and every node then use.
+        let (mut browser, path) = browser(
+            "<!doctype html><body><p id='out'>-</p><p id='heard'>-</p><p id='kinds'>-</p><p id='said'>not yet</p><script>\
+               const other = document.implementation.createHTMLDocument('x');\
+               other.body.innerHTML = '<b id=\"in\">there</b>';\
+               const wheel = new WheelEvent('wheel', { deltaY: 3, clientX: 7, bubbles: true });\
+               const heard = [];\
+               const kept = EventTarget.prototype.addEventListener;\
+               EventTarget.prototype.addEventListener = function (type, listener, options) {\
+                 heard.push(type + '@' + (this === window ? 'window' : this.nodeName || 'own'));\
+                 return kept.call(this, type, listener, options);\
+               };\
+               let rang = 0;\
+               window.addEventListener('ring', () => rang++);\
+               addEventListener('ring', () => rang++);\
+               document.body.addEventListener('ring', () => rang++);\
+               const own = new EventTarget();\
+               own.addEventListener('ring', () => rang++);\
+               window.dispatchEvent(new Event('ring'));\
+               document.body.dispatchEvent(new Event('ring'));\
+               own.dispatchEvent(new Event('ring'));\
+               document.getElementById('heard').textContent = heard.join(' ') + ' ' + rang + ' ' +\
+                 [window instanceof EventTarget, document.body instanceof EventTarget, own instanceof EventTarget, ({}) instanceof EventTarget].join(' ');\
+               document.getElementById('out').textContent = [\
+                 performance.timing.responseStart > 0, performance.timing.navigationStart <= Date.now(),\
+                 other.getElementById('in').textContent, other.title, document.getElementById('in') === null,\
+                 typeof CDATASection.prototype, typeof ProcessingInstruction.prototype, location instanceof Location,\
+                 localStorage instanceof Storage, ({}) instanceof Storage, navigator instanceof Navigator,\
+                 wheel instanceof MouseEvent, wheel.deltaY, wheel.clientX, wheel.bubbles,\
+                 new MessageEvent('message', { data: 'hi' }).data, typeof TouchEvent].join(' ');\
+               window.addEventListener('message', (event) => {\
+                 document.getElementById('said').textContent = event.data.word + ' ' + (event.source === window) + ' ' + (event.origin === location.origin);\
+               });\
+               window.postMessage({ word: 'hello' }, '*');\
+               document.getElementById('kinds').textContent = [class Named { m() {} }, class {}, function plain(a) { return a; }, Array, Map]\
+                 .map((f) => f.toString()).join(' | ');\
+             </script>",
+        );
+        wait_for_text(
+            &mut browser,
+            "out",
+            "true true there x true object object true true false true true 3 7 true hi undefined",
+        );
+        assert_eq!(text_of(&browser, "heard"), "ring@window ring@window ring@BODY ring@own 4 true true true false");
+        wait_for_text(&mut browser, "said", "hello true true");
+        // A class says it is one (pages test for the word); a built-in still reads as native.
+        assert_eq!(
+            text_of(&browser, "kinds"),
+            "class Named { [native code] } | class  { [native code] } | function plain(a) { return a; } | \
+             function Array() { [native code] } | function Map() { [native code] }"
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_range_takes_a_stretch_of_the_tree() {
+        let (mut browser, path) = browser(
+            "<!doctype html><body><div id='box'><p id='a'>one two</p><p id='b'>three</p><p id='c'>four five</p></div>\
+             <p id='out'>-</p><script>\
+               const box = document.getElementById('box');\
+               const a = document.getElementById('a').firstChild, c = document.getElementById('c').firstChild;\
+               const range = document.createRange();\
+               range.setStart(a, 4);\
+               range.setEnd(c, 4);\
+               const seen = [range.toString(), range.commonAncestorContainer.id, range.collapsed, range instanceof Range,\
+                 range.intersectsNode(document.getElementById('b')), range.isPointInRange(a, 2)];\
+               const copy = range.cloneContents();\
+               seen.push(copy.childNodes.length, copy.textContent, box.textContent);\
+               const lifted = range.extractContents();\
+               seen.push(lifted.textContent, box.textContent, box.children.length, range.collapsed);\
+               const made = document.createRange().createContextualFragment('<i>x</i><b>y</b>');\
+               seen.push(made.childNodes.length, made.firstChild.localName);\
+               const template = document.createElement('template');\
+               template.innerHTML = '<tr><td>cell</td></tr>';\
+               seen.push(template.childNodes.length, template.content.firstChild.localName, template.innerHTML);\
+               const whole = new Range();\
+               whole.selectNodeContents(box);\
+               whole.deleteContents();\
+               seen.push(box.childNodes.length);\
+               document.getElementById('out').textContent = seen.join('|');\
+             </script>",
+        );
+        wait_for_text(
+            &mut browser,
+            "out",
+            "twothreefour|box|false|true|true|false|3|twothreefour|one twothreefour five|twothreefour|one  five|2|true|2|i|0|tr|<tr><td>cell</td></tr>|0",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn text_comments_and_fragments_are_what_their_interfaces_say() {
+        // The last answer is what a shadow DOM polyfill does: it gives a fragment a prototype
+        // of its own, made from `DocumentFragment.prototype`, and goes on using it as a node.
+        let (mut browser, path) = browser(
+            "<!doctype html><body><p id='out'>-</p><script>\
+               const fragment = document.createDocumentFragment();\
+               fragment.append(document.createElement('i'), 'text');\
+               const text = document.createTextNode('x'), comment = document.createComment('c');\
+               function Shadow() {}\
+               Shadow.prototype = Object.create(DocumentFragment.prototype);\
+               const root = document.createDocumentFragment();\
+               root.appendChild(document.createElement('b'));\
+               Object.setPrototypeOf(root, Shadow.prototype);\
+               document.getElementById('out').textContent = [\
+                 fragment instanceof DocumentFragment, fragment instanceof Element, fragment instanceof Node,\
+                 fragment.children.length, fragment.querySelector('i') !== null, fragment.nodeType,\
+                 text instanceof Text, text instanceof CharacterData, comment instanceof Comment, comment instanceof Text,\
+                 new Text('made').data, new DocumentFragment().nodeType, new Comment('note').data,\
+                 document.createElement('template').content instanceof DocumentFragment,\
+                 document.body instanceof DocumentFragment, text.constructor === Text,\
+                 root instanceof DocumentFragment && root.children.length + root.firstChild.localName].join(' ');\
+             </script>",
+        );
+        wait_for_text(&mut browser, "out", "true false true 1 true 11 true true true false made 11 note true false true 1b");
+        assert_eq!(active(&browser).js_errors, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_custom_element_comes_to_life() {
+        // `kept` is what a page's polyfill does: it keeps the DOM's own function from before
+        // anything is defined, and calls that. The element must hear of it all the same.
+        let page = "<!doctype html><body><x-tag id='early' mood='calm'>was here</x-tag><div id='box'></div>\
+            <template id='t'><x-tag id='inert'></x-tag></template>\
+            <p id='life'>-</p><p id='made'>-</p><p id='kept'>-</p><script>\
+            const log = [];\
+            const kept = Node.prototype.appendChild;\
+            class Tag extends HTMLElement {\
+              static get observedAttributes() { return ['mood']; }\
+              constructor() { super(); this.built = true; log.push('new:' + (this.id || '?')); }\
+              connectedCallback() { log.push('in:' + this.id); }\
+              disconnectedCallback() { log.push('out:' + this.id); }\
+              attributeChangedCallback(name, was, now) { log.push(name + ':' + was + '>' + now); }\
+              hello() { return 'hello from ' + this.id; }\
+            }\
+            let later = 'not yet';\
+            customElements.whenDefined('x-tag').then((found) => { later = found === Tag; });\
+            customElements.define('x-tag', Tag);\
+            const early = document.getElementById('early');\
+            const box = document.getElementById('box');\
+            const made = document.createElement('x-tag');\
+            made.id = 'made';\
+            box.appendChild(made);\
+            made.setAttribute('mood', 'glad');\
+            made.setAttribute('other', 'unseen');\
+            made.removeAttribute('mood');\
+            box.removeChild(made);\
+            const direct = new Tag();\
+            direct.id = 'direct';\
+            kept.call(box, direct);\
+            box.innerHTML = '<p><x-tag id=\"parsed\"></x-tag></p>';\
+            const loose = document.createElement('div');\
+            loose.append(document.createElement('x-tag'));\
+            document.getElementById('life').textContent = log.join(' ');\
+            document.getElementById('made').textContent = [early.built, early.hello(), early instanceof Tag, early instanceof HTMLElement,\
+              made instanceof Tag, direct.localName, document.getElementById('parsed').built, String(document.getElementById('t').content.firstChild.built),\
+              customElements.get('x-tag') === Tag, customElements.getName(Tag), customElements instanceof CustomElementRegistry].join(' ');\
+            let twice = 'allowed'; try { customElements.define('x-tag', class extends HTMLElement {}); } catch (error) { twice = error.name; }\
+            let plain = 'allowed'; try { new HTMLElement(); } catch (error) { plain = 'refused'; }\
+            setTimeout(() => { document.getElementById('kept').textContent = [later, twice, plain].join(' '); }, 0);\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "life",
+            "new:early mood:null>calm in:early new:? in:made mood:null>glad mood:glad>null out:made new:? in:direct out:direct new:parsed in:parsed new:?",
+        );
+        wait_for_text(&mut browser, "made", "true hello from early true true true x-tag true undefined true x-tag true");
+        wait_for_text(&mut browser, "kept", "true NotSupportedError refused");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
+    fn a_mutation_observer_is_told_what_changed() {
+        let page = "<!doctype html><body><div id='box' class='a'><span id='word'>one</span></div><div id='other'></div>\
+            <p id='sync'>-</p><p id='seen'>-</p><p id='after'>-</p><script>\
+            const box = document.getElementById('box');\
+            const word = document.getElementById('word');\
+            const seen = [];\
+            const observer = new MutationObserver((records, self) => {\
+              for (const r of records) seen.push(r.type === 'childList' ? '+' + r.addedNodes.length + '-' + r.removedNodes.length + '@' + r.target.id\
+                : r.type === 'attributes' ? r.attributeName + '=' + r.oldValue + '@' + r.target.id : 'text=' + r.oldValue);\
+              document.getElementById('seen').textContent = seen.join(' ') + ' ' + (self === observer);\
+            });\
+            observer.observe(box, { childList: true, subtree: true, attributeFilter: ['class', 'title'], attributeOldValue: true, characterData: true, characterDataOldValue: true });\
+            box.appendChild(document.createElement('i'));\
+            word.firstChild.data = 'two';\
+            word.firstChild.nodeValue = 'two';\
+            word.textContent = 'three';\
+            box.className = 'b';\
+            box.title = 'T';\
+            box.id = 'box';\
+            box.lang = 'en';\
+            word.remove();\
+            document.getElementById('other').appendChild(document.createElement('b'));\
+            document.getElementById('sync').textContent = 'told ' + seen.length + ' so far';\
+            setTimeout(() => {\
+              const quiet = new MutationObserver(() => { seen.push('never'); });\
+              quiet.observe(box, { childList: true });\
+              box.appendChild(document.createElement('u'));\
+              const taken = quiet.takeRecords().length;\
+              quiet.disconnect();\
+              box.appendChild(document.createElement('u'));\
+              observer.disconnect();\
+              box.appendChild(document.createElement('u'));\
+              setTimeout(() => { document.getElementById('after').textContent = taken + ' ' + seen.includes('never') + ' ' + seen.length; }, 0);\
+            }, 0);\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "sync", "told 0 so far");
+        wait_for_text(&mut browser, "seen", "+1-0@box text=one text=two +1-1@word class=a@box title=null@box +0-1@box true");
+        wait_for_text(&mut browser, "after", "1 false 7");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
     fn an_element_gives_its_attributes_as_properties() {
         let page = "<!doctype html><body><p id='out'>-</p><p id='kinds'>-</p>\
             <a id='a' href='/x' target='_blank' title='T'>a</a><img id='i' src='p.png' alt='A'>\

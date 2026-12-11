@@ -216,6 +216,9 @@ impl Scripted {
     pub fn run(self, sources: HashMap<Url, String>, net: (Handle, Arc<Provider>), wake: Wake) -> (PageDoc, Ran) {
         let began = Instant::now();
         let external = self.wanted.len();
+        if std::env::var_os("WISP_JS_LOG").is_some() {
+            blitz_vibey_script::ERROR_STACKS.store(true, Ordering::Relaxed);
+        }
         let (tx, rx) = mpsc::channel();
         let mut document = self.document.with_fetcher(Fetcher { sources, net, wake, tx, rx });
         document.eval(include_str!("prelude.js"));
@@ -266,7 +269,8 @@ fn prelude_part(name: &str) -> Option<&'static str> {
         "page" => include_str!("prelude/page.js"),
         "dom" => include_str!("prelude/dom.js"),
         "observers" => include_str!("prelude/observers.js"),
-        "custom" => include_str!("prelude/custom.js"),
+        "reactions" => include_str!("prelude/reactions.js"),
+        "range" => include_str!("prelude/range.js"),
         "interfaces" => include_str!("prelude/interfaces.js"),
         "xhr" => include_str!("prelude/xhr.js"),
         "walker" => include_str!("prelude/walker.js"),

@@ -18,7 +18,11 @@ use crate::timers::TimerQueue;
 pub(crate) struct DomProtos {
     pub node: JsObject,
     pub element: JsObject,
-    pub character_data: JsObject,
+    /// wisp: what `Text.prototype`, `Comment.prototype` and `DocumentFragment.prototype` are
+    /// (the first two under upstream's one prototype for both, now `CharacterData.prototype`)
+    pub text: JsObject,
+    pub comment: JsObject,
+    pub fragment: JsObject,
     pub document: JsObject,
     pub event: JsObject,
     pub style: JsObject,
@@ -104,6 +108,11 @@ pub(crate) struct RuntimeState {
     pub pending_fetches: std::collections::HashSet<u64>,
     /// wisp: the bootstrap's function that settles a `fetch()` promise when its answer lands
     pub fetch_settle: Option<JsObject>,
+    /// wisp: the script side's function that is told what changed in the tree, once a page
+    /// has asked to be told (see `dom/reactions.rs`)
+    pub reactions: Option<JsObject>,
+    /// wisp: what changed since that function was last called
+    pub changes: Vec<crate::dom::reactions::Change>,
     /// wisp: the `<script>` element whose code is running (`document.currentScript`)
     pub current_script: Option<NodeId>,
 }

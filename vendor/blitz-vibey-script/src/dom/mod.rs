@@ -11,6 +11,8 @@ pub(crate) mod element;
 pub(crate) mod event;
 pub(crate) mod hyperlink;
 pub(crate) mod node;
+// wisp: telling the script side what changed
+pub(crate) mod reactions;
 pub(crate) mod selection;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
@@ -75,12 +77,15 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         let node_data = doc.get_node(node_id).map(|node| &node.data);
         let proto = match node_data {
             Some(NodeData::Document(_)) => protos.document.clone(),
+            // wisp: a fragment is kept as an element with a name of its own, and is not one
+            Some(NodeData::Element(element)) if &*element.name.local == "#document-fragment" => {
+                protos.fragment.clone()
+            }
             Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => {
                 protos.element.clone()
             }
-            Some(NodeData::Text(_)) | Some(NodeData::Comment { .. }) => {
-                protos.character_data.clone()
-            }
+            Some(NodeData::Text(_)) => protos.text.clone(),
+            Some(NodeData::Comment { .. }) => protos.comment.clone(),
             None => protos.node.clone(),
         };
         let is_body = matches!(
@@ -212,6 +217,16 @@ pub(crate) fn to_rust_string(value: &JsValue, context: &mut Context) -> JsResult
 
 pub(crate) type NativeFnPtr = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
 
+/// wisp: a method or a setter, followed by handing the script side what it changed (see
+/// [`reactions`]). When nothing was noted that is one read of a flag.
+fn telling(body: NativeFnPtr) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, context| {
+        let result = body(this, args, context);
+        reactions::flush(context);
+        result
+    })
+}
+
 /// Define a method on a prototype object
 pub(crate) fn define_method(
     obj: &JsObject,
@@ -220,7 +235,7 @@ pub(crate) fn define_method(
     body: NativeFnPtr,
     context: &mut Context,
 ) {
-    let function = FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(body))
+    let function = FunctionObjectBuilder::new(context.realm(), telling(body))
         .name(JsString::from(name))
         .length(length)
         .build();
@@ -252,7 +267,7 @@ pub(crate) fn define_accessor(
             .build()
     });
     let setter = setter.map(|s| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(s))
+        FunctionObjectBuilder::new(context.realm(), telling(s))
             .name(JsString::from(format!("set {name}")))
             .length(1)
             .build()
@@ -361,6 +376,40 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     document_proto.set_prototype(Some(node_proto.clone()));
     document::init_document_proto(&document_proto, context);
 
+    // wisp: text, comments and fragments each have the prototype their interface names
+    // (`Text.prototype` and the rest are these, see bootstrap/interfaces.js), so that
+    // `instanceof` is true of them and a page that extends or re-parents one (a shadow DOM
+    // polyfill makes its `ShadowRoot` from `DocumentFragment.prototype`) keeps the DOM under
+    // it. A fragment has what a parent of elements has, the same functions an element uses.
+    let under = |parent: &JsObject, context: &mut Context| {
+        let proto = JsObject::with_object_proto(context.intrinsics());
+        proto.set_prototype(Some(parent.clone()));
+        proto
+    };
+    let text_proto = under(&character_data_proto, context);
+    let comment_proto = under(&character_data_proto, context);
+    let fragment_proto = under(&node_proto, context);
+    for (from, names) in [
+        (&element_proto, &PARENT_MEMBERS[..]),
+        (&document_proto, &["getElementById"][..]),
+    ] {
+        for name in names {
+            let key = PropertyKey::from(JsString::from(*name));
+            let found = from.borrow().properties().get(&key);
+            if let Some(descriptor) = found {
+                let _ = fragment_proto.define_property_or_throw(key, descriptor, context);
+            }
+        }
+    }
+    let interfaces = boa_engine::object::ObjectInitializer::new(context)
+        .property(boa_engine::js_string!("CharacterData"), character_data_proto.clone(), boa_engine::property::Attribute::all())
+        .property(boa_engine::js_string!("Text"), text_proto.clone(), boa_engine::property::Attribute::all())
+        .property(boa_engine::js_string!("Comment"), comment_proto.clone(), boa_engine::property::Attribute::all())
+        .property(boa_engine::js_string!("DocumentFragment"), fragment_proto.clone(), boa_engine::property::Attribute::all())
+        .build();
+    let global = context.global_object();
+    define_value(&global, "__blitz_protos", interfaces.into(), context);
+
     let event_proto = JsObject::with_object_proto(context.intrinsics());
     event::init_event_proto(&event_proto, context);
 
@@ -375,13 +424,28 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     ctx.state.borrow_mut().protos = Some(DomProtos {
         node: node_proto,
         element: element_proto,
-        character_data: character_data_proto,
+        text: text_proto,
+        comment: comment_proto,
+        fragment: fragment_proto,
         document: document_proto,
         event: event_proto,
         style: style_proto,
         computed_style: computed_style_proto,
     });
 }
+
+/// wisp: what a fragment shares with an element: the members of a parent of elements.
+const PARENT_MEMBERS: [&str; 9] = [
+    "children",
+    "firstElementChild",
+    "lastElementChild",
+    "childElementCount",
+    "append",
+    "prepend",
+    "replaceChildren",
+    "querySelector",
+    "querySelectorAll",
+];
 
 /// Collect the descendants of `root_id` (excluding `root_id` itself, in document
 /// order) whose element data matches `filter`.

@@ -29,6 +29,15 @@
     Object.defineProperty(stub, Symbol.hasInstance, { configurable: true, value: isOne });
   }
   // These name nothing that can be told apart yet: nothing is an instance of them.
-  for (const name of ["HTMLUnknownElement", "SVGSVGElement", "ShadowRoot", "NodeList", "HTMLCollection"]) make(name);
+  for (const name of ("HTMLUnknownElement SVGSVGElement ShadowRoot NodeList HTMLCollection CDATASection " +
+      "ProcessingInstruction DocumentType Attr NamedNodeMap DOMTokenList CSSStyleDeclaration MediaQueryList").split(" ")) make(name);
+  // And these name one object each, or two.
+  const only = {
+    Location: () => [location], History: () => [history], Navigator: () => [navigator], Screen: () => [screen],
+    Performance: () => [performance], Storage: () => [localStorage, sessionStorage],
+  };
+  for (const name in only) {
+    Object.defineProperty(make(name), Symbol.hasInstance, { configurable: true, value: (value) => only[name]().includes(value) });
+  }
   return made;
 })()

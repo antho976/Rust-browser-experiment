@@ -19,9 +19,25 @@ use crate::state::{DomCtx, Listener};
 pub(super) fn report_js_error(ctx: &DomCtx, context: &mut Context, what: &str, error: &JsError) {
     #[cfg(feature = "tracing")]
     tracing::error!("Uncaught JS error in {what}: {error}");
+    // wisp: with the stack, when the embedder asked for it: an error thrown by a native
+    // function is reported with no place at all otherwise.
+    let stack = if crate::ERROR_STACKS.load(std::sync::atomic::Ordering::Relaxed) {
+        error
+            .clone()
+            .into_opaque(context)
+            .ok()
+            .and_then(|value| value.as_object())
+            .and_then(|object| object.get(js_string!("stack"), context).ok())
+            .filter(|stack| stack.is_string())
+            .and_then(|stack| stack.to_string(context).ok())
+            .map(|stack| format!("\n{}", stack.to_std_string_lossy()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let already_dispatching = {
         let mut state = ctx.state.borrow_mut();
-        state.record_error(format!("Uncaught JS error in {what}: {error}"));
+        state.record_error(format!("Uncaught JS error in {what}: {error}{stack}"));
         std::mem::replace(&mut state.dispatching_error_event, true)
     };
     if already_dispatching {
@@ -29,6 +45,20 @@ pub(super) fn report_js_error(ctx: &DomCtx, context: &mut Context, what: &str, e
     }
     dispatch_error_event(ctx, context, error);
     ctx.state.borrow_mut().dispatching_error_event = false;
+}
+
+/// wisp: `__blitz_report_error(error, what)`: report an exception a callback threw, now, as
+/// an uncaught one. For setup code that calls a page's callbacks one after another and must
+/// go on to the next (a custom element's reactions).
+pub(super) fn report(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = crate::dom::dom_ctx(context)?;
+    let error = JsError::from_opaque(args.first().cloned().unwrap_or_default());
+    let what = match args.get(1) {
+        Some(what) if what.is_string() => what.to_string(context)?.to_std_string_lossy(),
+        _ => "a callback".to_string(),
+    };
+    report_js_error(&ctx, context, &what, &error);
+    Ok(JsValue::undefined())
 }
 
 /// Fire an `ErrorEvent`-shaped `error` event at the window for an uncaught

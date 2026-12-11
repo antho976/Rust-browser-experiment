@@ -1,5 +1,6 @@
 //! Element text, HTML serialization, template content, and style access.
 
+use crate::dom::reactions;
 use crate::dom::{dom_ctx, this_node_id};
 use crate::dom::{js_str, node_wrapper, to_rust_string};
 use boa_engine::object::JsObject;
@@ -56,6 +57,8 @@ pub(super) fn get_inner_html(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
+    // wisp: a template's markup is that of its contents
+    let node_id = template_contents(&ctx, node_id).unwrap_or(node_id);
     let doc = ctx.doc.borrow();
     let mut html = String::new();
     if let Some(node) = doc.get_node(node_id) {
@@ -77,15 +80,49 @@ pub(super) fn set_inner_html(
     let node_id = this_node_id(this)?;
     let html = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
 
-    let mut doc = ctx.doc.borrow_mut();
-    let mut mutr = doc.mutate();
-    // Detach (rather than drop) any existing children so that JS wrappers
-    // referencing them remain valid.
-    for child_id in mutr.child_ids(node_id) {
-        mutr.remove_node(child_id);
+    // wisp: a template's markup goes into its contents, which are no part of the page. It is
+    // parsed as a template's (rows and cells may stand alone there), then moved across.
+    if let Some(contents) = template_contents(&ctx, node_id) {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        for child_id in mutr.child_ids(contents) {
+            mutr.remove_node(child_id);
+        }
+        mutr.set_inner_html(node_id, &html);
+        let parsed = mutr.child_ids(node_id);
+        for child_id in &parsed {
+            mutr.remove_node(*child_id);
+        }
+        mutr.append_children(contents, &parsed);
+        return Ok(JsValue::undefined());
     }
-    mutr.set_inner_html(node_id, &html);
+    // wisp: what goes and what comes, for whoever watches
+    let gone = reactions::leaving(&ctx, &reactions::children(&ctx, node_id));
+    let now = {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        // Detach (rather than drop) any existing children so that JS wrappers
+        // referencing them remain valid.
+        for child_id in mutr.child_ids(node_id) {
+            mutr.remove_node(child_id);
+        }
+        mutr.set_inner_html(node_id, &html);
+        mutr.child_ids(node_id)
+    };
+    reactions::left(&ctx, gone);
+    reactions::joined(&ctx, node_id, &now);
     Ok(JsValue::undefined())
+}
+
+/// wisp: the contents fragment of `node_id` when it is a `<template>`, made if it has none.
+fn template_contents(ctx: &crate::state::DomCtx, node_id: blitz_dom::NodeId) -> Option<blitz_dom::NodeId> {
+    let is_template = ctx
+        .doc
+        .borrow()
+        .get_node(node_id)
+        .and_then(|node| node.element_data())
+        .is_some_and(|element| element.name.local == blitz_dom::local_name!("template"));
+    is_template.then(|| ctx.doc.borrow_mut().mutate().template_contents(node_id))
 }
 
 /// `HTMLTemplateElement.content`: the template's inert contents fragment.

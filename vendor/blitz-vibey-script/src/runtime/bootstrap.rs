@@ -114,6 +114,11 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     register_global_fn(context, "__blitz_fetch_begin", 1, fetch::fetch_begin);
     register_global_fn(context, "__blitz_fetch_settler", 1, fetch::fetch_settler);
     register_global_fn(context, "__blitz_part", 1, fetch::part);
+    super::classes::install(context);
+    register_global_fn(context, "__blitz_report_error", 2, events::report);
+    // wisp: being told what changed in the tree
+    register_global_fn(context, "__blitz_reactions", 1, crate::dom::reactions::set_handler);
+    register_global_fn(context, "__blitz_candidates", 1, crate::dom::reactions::candidates);
 
     // CSS property support check, used by the style Proxy's `has` trap
     register_global_fn(

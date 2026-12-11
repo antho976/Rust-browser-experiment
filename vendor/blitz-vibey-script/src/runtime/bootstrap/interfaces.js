@@ -34,6 +34,29 @@
         globalThis.Window = makeInterface("Window", windowProto);
     }
 
+    // wisp: these four name the prototypes text, comments and fragments really have, and
+    // three of them can be made with `new`.
+    {
+        const protos = __blitz_protos;
+        delete globalThis.__blitz_protos;
+        const makers = {
+            Text: (data) => document.createTextNode(data === undefined ? "" : data),
+            Comment: (data) => document.createComment(data === undefined ? "" : data),
+            DocumentFragment: () => document.createDocumentFragment(),
+        };
+        for (const name in protos) {
+            const make = makers[name];
+            const iface = function (data) {
+                if (!make || !new.target) throw new TypeError("Illegal constructor");
+                return make(data);
+            };
+            Object.defineProperty(iface, "name", { value: name, configurable: true });
+            iface.prototype = protos[name];
+            Object.defineProperty(protos[name], "constructor", { value: iface, writable: true, configurable: true });
+            globalThis[name] = iface;
+        }
+    }
+
     for (const name of [
         "EventTarget", "CharacterData", "Text", "Comment", "DocumentFragment",
         "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement",

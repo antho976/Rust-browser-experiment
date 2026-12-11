@@ -19,6 +19,8 @@ use events::report_js_error;
 use modules::BlitzModuleLoader;
 
 mod bootstrap;
+// wisp: a class says it is one
+mod classes;
 mod css;
 mod events;
 mod fetch;

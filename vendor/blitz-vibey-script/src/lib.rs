@@ -40,6 +40,10 @@ mod state;
 mod timers;
 
 pub use document::ScriptDocument;
+/// wisp: set to have each recorded script error carry its stack. For diagnosis: a stack is
+/// long, and a page can throw thousands of errors.
+pub static ERROR_STACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub use fetch::{
     DefaultScriptFetcher, FetchAnswer, FetchError, FetchRequest, ScriptFetcher, document_may_load,
 };

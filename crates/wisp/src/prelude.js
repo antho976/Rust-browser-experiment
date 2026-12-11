@@ -38,9 +38,37 @@
       lazy[global] = name;
     }
   };
+  // One `EventTarget.prototype`, which the window and every node inherit, as in a browser:
+  // the bindings gave each its own three functions, and a page that replaces
+  // `addEventListener` where it belongs (YouTube's polyfill does) missed them all. A target a
+  // script makes itself keeps its listeners in the "events" part.
+  const eventTarget = {};
+  {
+    const node = Node.prototype;
+    for (const name of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
+      const ofNode = node[name];
+      const ofWindow = globalThis[name];
+      delete node[name];
+      delete globalThis[name];
+      const shared = function (a, b, c) {
+        if (this === undefined || this === null || this === globalThis) return ofWindow(a, b, c);
+        return this.nodeType === undefined ? part("events")[name](this, a, b, c) : ofNode.call(this, a, b, c);
+      };
+      Object.defineProperty(shared, "name", { value: name });
+      Object.defineProperty(eventTarget, name, { value: shared, writable: true, configurable: true });
+    }
+    const made = function EventTarget() {
+      if (!new.target) throw new TypeError("Failed to construct 'EventTarget': use 'new'");
+    };
+    made.prototype = eventTarget;
+    Object.defineProperty(eventTarget, "constructor", { value: made, writable: true, configurable: true });
+    globalThis.EventTarget = made;
+    Object.setPrototypeOf(eventTarget, Object.getPrototypeOf(node));
+    Object.setPrototypeOf(node, eventTarget);
+  }
   {
     const top = Object.getPrototypeOf(globalThis);
-    Object.setPrototypeOf(top, new Proxy(Object.getPrototypeOf(top), {
+    Object.setPrototypeOf(top, new Proxy(Object.create(eventTarget), {
       has(target, key) { return key in lazy || key in target; },
       get(target, key, receiver) {
         const name = typeof key === "string" ? lazy[key] : undefined;
@@ -68,13 +96,19 @@
     }
   };
   // The bindings' `EventTarget` names an interface and can make nothing: this one replaces it.
-  onDemand("events", ["EventTarget"], true);
   onDemand("events", ["AbortController", "AbortSignal"]);
   onDemand("xhr", ["XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"]);
   onDemand("walker", ["TreeWalker", "NodeIterator"]);
   onDemand("page", ["localStorage", "sessionStorage", "matchMedia"]);
-  onDemand("observers", ["MutationObserver", "IntersectionObserver", "ResizeObserver", "PerformanceObserver"]);
-  onDemand("custom", ["customElements"]);
+  onDemand("observers", ["IntersectionObserver", "ResizeObserver", "PerformanceObserver"]);
+  onDemand("reactions", ["customElements", "CustomElementRegistry", "MutationObserver"]);
+  // `HTMLElement` is what a custom element's class extends: making one is the registry's
+  // work. It shares the prototype every element has, as the bindings' own did.
+  {
+    const html = function HTMLElement() { return part("reactions").construct(new.target); };
+    html.prototype = Element.prototype;
+    globalThis.HTMLElement = html;
+  }
   // The bindings stub a few of these themselves, as names nothing is an instance of.
   onDemand("interfaces", (
     "HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBodyElement HTMLBRElement " +
@@ -87,7 +121,14 @@
     "HTMLTitleElement HTMLUListElement HTMLVideoElement HTMLUnknownElement SVGSVGElement " +
     "ShadowRoot NodeList HTMLCollection"
   ).split(" "), true);
+  onDemand("interfaces", ("CDATASection ProcessingInstruction DocumentType Attr NamedNodeMap DOMTokenList " +
+    "CSSStyleDeclaration MediaQueryList Location History Navigator Screen Performance Storage").split(" "));
+  onDemand("events", ("WheelEvent DragEvent CompositionEvent ProgressEvent MessageEvent PromiseRejectionEvent " +
+    "ClipboardEvent StorageEvent ToggleEvent").split(" "));
   members(Document.prototype, "page", "document", "cookie");
+  members(Document.prototype, "dom", "document", "implementation");
+  onDemand("range", ["Range"]);
+  members(Document.prototype, "range", "document", "createRange");
   members(Element.prototype, "dom", "element", "insertAdjacentHTML insertAdjacentElement insertAdjacentText");
   members(Node.prototype, "dom", "node", "compareDocumentPosition isSameNode isEqualNode normalize");
 
@@ -175,6 +216,9 @@
   add(globalThis, {
     performance: {
       timeOrigin: started,
+      // The old way to ask when the page began. Every moment in it is that one.
+      timing: new Proxy({}, { get: (target, key) => (typeof key === "string" && key !== "toJSON" ? Math.round(started) : undefined) }),
+      navigation: { type: 0, redirectCount: 0 },
       now: () => __blitz_now(),
       mark() {}, measure() {}, clearMarks() {}, clearMeasures() {},
       getEntries: () => [], getEntriesByType: () => [], getEntriesByName: () => [],
@@ -186,7 +230,12 @@
     // The window has no dialogs yet: an alert says nothing, a question is answered "no".
     alert() {}, confirm() { return false; }, prompt() { return null; }, print() {},
     focus() {}, blur() {},
-    reportError(error) { setTimeout(() => { throw error; }, 0); },
+    reportError(error) { __blitz_report_error(error, "reportError"); },
+    // A message to this window itself, there being no other yet. It arrives later, as one
+    // to another window would: pages use it to put work off (schedulers, polyfills).
+    postMessage(data) {
+      setTimeout(() => dispatchEvent(new MessageEvent("message", { data, origin: location.origin, source: globalThis })), 0);
+    },
     requestIdleCallback(callback) {
       const began = __blitz_now();
       return setTimeout(() => callback({ didTimeout: false, timeRemaining: () => Math.max(0, 50 - (__blitz_now() - began)) }), 1);

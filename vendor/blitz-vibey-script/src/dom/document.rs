@@ -201,6 +201,7 @@ fn create_element(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
         let mut doc = ctx.doc.borrow_mut();
         doc.mutate().create_element(qual_name(&tag), Vec::new())
     };
+    super::reactions::made(&ctx, node_id);
     Ok(node_wrapper(&ctx, node_id, context).into())
 }
 
@@ -214,6 +215,7 @@ fn create_element_ns(this: &JsValue, args: &[JsValue], context: &mut Context) ->
         doc.mutate()
             .create_element(qual_name_ns(&tag, &ns), Vec::new())
     };
+    super::reactions::made(&ctx, node_id);
     Ok(node_wrapper(&ctx, node_id, context).into())
 }
 
