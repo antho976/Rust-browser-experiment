@@ -10,6 +10,8 @@ mod attributes;
 mod form_controls;
 mod geometry;
 mod markup;
+// wisp: attributes as properties
+mod reflect;
 mod scrolling;
 mod selectors;
 
@@ -17,6 +19,8 @@ pub(crate) use attributes::{attr_name, read_attr, write_attr};
 pub(crate) use scrolling::parse_scroll_to_args;
 
 pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
+    // wisp: first, so that anything upstream defines below under the same name wins
+    reflect::install(proto, context);
     define_accessor(proto, "tagName", Some(tag_name), None, context);
     define_accessor(proto, "localName", Some(local_name), None, context);
     define_accessor(proto, "namespaceURI", Some(namespace_uri), None, context);

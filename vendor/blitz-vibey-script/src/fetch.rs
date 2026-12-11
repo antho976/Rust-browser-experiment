@@ -44,6 +44,13 @@ pub trait ScriptFetcher: 'static {
         false
     }
 
+    /// wisp: a piece of script text the embedder keeps for its own setup code, by name
+    /// (`__blitz_part(name)`): code it compiles only when a page first needs it, without the
+    /// text sitting in every page's memory until then.
+    fn part(&self, _name: &str) -> Option<&'static str> {
+        None
+    }
+
     /// wisp: whether a script of `document` may read `url` through the blocking path of
     /// `fetch()`, which hands it the text whatever the server thinks of that. The default
     /// is yes: an embedder with a same-origin rule says no here.

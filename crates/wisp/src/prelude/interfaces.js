@@ -1,0 +1,34 @@
+// Interfaces a script names without making one: `x instanceof HTMLImageElement`. Every element
+// here has one prototype, so none of these is a real class; but which element an interface
+// names is known by its tag, so the question can be answered truthfully all the same.
+// Compiled the first time a page names one of them.
+(() => {
+  "use strict";
+  const made = {};
+  const tags = new Map();
+  const ordinary = Function.prototype[Symbol.hasInstance];
+  const isOne = function (value) {
+    const mine = tags.get(this);
+    if (mine === undefined) return ordinary.call(this, value);
+    return value instanceof Element && mine.includes(" " + value.localName + " ") && value.namespaceURI === "http://www.w3.org/1999/xhtml";
+  };
+  const make = (name) => {
+    const stub = function () { throw new TypeError("Illegal constructor"); };
+    Object.defineProperty(stub, "name", { value: name });
+    stub.prototype = {};
+    return (made[name] = stub);
+  };
+  for (const entry of ("Anchor:a Area:area Audio:audio Body:body BR:br Button:button Canvas:canvas Details:details " +
+      "Dialog:dialog Div:div Form:form Head:head Heading:h1,h2,h3,h4,h5,h6 Html:html IFrame:iframe Image:img Input:input " +
+      "Label:label LI:li Link:link Media:audio,video Meta:meta OList:ol Option:option Paragraph:p Pre:pre Script:script " +
+      "Select:select Slot:slot Span:span Style:style Table:table Template:template TextArea:textarea Title:title " +
+      "UList:ul Video:video").split(" ")) {
+    const [name, list] = entry.split(":");
+    const stub = make("HTML" + name + "Element");
+    tags.set(stub, " " + list.replaceAll(",", " ") + " ");
+    Object.defineProperty(stub, Symbol.hasInstance, { configurable: true, value: isOne });
+  }
+  // These name nothing that can be told apart yet: nothing is an instance of them.
+  for (const name of ["HTMLUnknownElement", "SVGSVGElement", "ShadowRoot", "NodeList", "HTMLCollection"]) make(name);
+  return made;
+})()

@@ -136,6 +136,15 @@ pub(super) fn fetch_begin(
     Ok(JsValue::from(id as f64))
 }
 
+/// wisp: `__blitz_part(name)`: the embedder's own script text under that name, or `undefined`.
+pub(super) fn part(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let name = args.first().cloned().unwrap_or_default().to_string(context)?.to_std_string_lossy();
+    let fetcher = ctx.state.borrow().fetcher.clone();
+    let text = fetcher.and_then(|fetcher| fetcher.borrow().part(&name));
+    Ok(text.map_or(JsValue::undefined(), |text| JsString::from(text).into()))
+}
+
 /// wisp: `__blitz_fetch_settler(fn)`: the bootstrap registers the function that settles a
 /// pending `fetch()`: `fn(id, status, url, text, error, statusText, headers)`, the headers a
 /// flat array of names and values.

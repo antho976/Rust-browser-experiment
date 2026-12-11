@@ -218,7 +218,6 @@ impl Scripted {
         let external = self.wanted.len();
         let (tx, rx) = mpsc::channel();
         let mut document = self.document.with_fetcher(Fetcher { sources, net, wake, tx, rx });
-        document.eval(&PARTS);
         document.eval(include_str!("prelude.js"));
         let prelude_ms = began.elapsed().as_secs_f64() * 1e3;
         document.execute_scripts();
@@ -258,34 +257,22 @@ fn can_run_script(document: &BaseDocument) -> bool {
     })
 }
 
-/// The parts of the prelude a page seldom needs, as the text of a script that hands them to
-/// it as strings. The prelude compiles one when a page first names what it holds, so a page
-/// that never does is spared the compiling (about 0.1 ms a kilobyte, on every page).
-static PARTS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    let parts = [
-        ("events", include_str!("prelude/events.js")),
-        ("xhr", include_str!("prelude/xhr.js")),
-        ("walker", include_str!("prelude/walker.js")),
-    ];
-    let mut script = String::from("globalThis.__wisp_parts={");
-    for (name, source) in parts {
-        script.push_str(name);
-        script.push_str(":\"");
-        for character in source.chars() {
-            match character {
-                '"' => script.push_str("\\\""),
-                '\\' => script.push_str("\\\\"),
-                '\n' => script.push_str("\\n"),
-                '\r' => script.push_str("\\r"),
-                ' '..='~' => script.push(character),
-                other => script.push_str(&format!("\\u{{{:x}}}", other as u32)),
-            }
-        }
-        script.push_str("\",");
-    }
-    script.push_str("};");
-    script
-});
+/// The parts of the prelude a page seldom needs. The prelude asks for one by name and compiles
+/// it when a page first names what it holds, so a page that never does is spared the
+/// compiling: 0.2 ms and some 37 KiB for every kilobyte of script, on every page.
+fn prelude_part(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "events" => include_str!("prelude/events.js"),
+        "page" => include_str!("prelude/page.js"),
+        "dom" => include_str!("prelude/dom.js"),
+        "observers" => include_str!("prelude/observers.js"),
+        "custom" => include_str!("prelude/custom.js"),
+        "interfaces" => include_str!("prelude/interfaces.js"),
+        "xhr" => include_str!("prelude/xhr.js"),
+        "walker" => include_str!("prelude/walker.js"),
+        _ => return None,
+    })
+}
 
 /// Called from a network thread to get the page polled.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -341,6 +328,10 @@ impl ScriptFetcher for Fetcher {
             }
         });
         true
+    }
+
+    fn part(&self, name: &str) -> Option<&'static str> {
+        prelude_part(name)
     }
 
     fn may_read_at_once(&self, document: Option<&Url>, url: &Url) -> bool {

@@ -33,7 +33,12 @@ a window is asked for before the window exists.
 
 `cargo test` drives the browser document (toolbar, tabs, navigation, scrolling, scripts, the
 corpus's script-built page) with no window: put new window behaviour there first. A gap in the
-script bindings that is short to fill in JavaScript goes in `crates/wisp/src/prelude.js`.
+script bindings that is short to fill in JavaScript goes in the prelude, and where in the
+prelude matters: `crates/wisp/src/prelude.js` is compiled on every scripted page (about
+0.2 ms and 37 KiB a kilobyte), so only a few lines belong there. Anything longer goes in a
+part under `crates/wisp/src/prelude/`, compiled when a page first names what it holds
+(`onDemand` for globals, `members` for members of a prototype). Many small properties are
+cheaper native, in the bindings.
 
 Three profiles: `release` is what is measured (a panic aborts); `contained` is `release` with
 panics unwinding, so the window can show a crashed tab, and is the one to browse with; `quick`

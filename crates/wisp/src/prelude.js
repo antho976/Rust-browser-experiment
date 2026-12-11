@@ -22,6 +22,75 @@
     });
   }
 
+  // Large and seldom wanted: kept as text outside the page, and compiled when a page first
+  // names one of them. A page that never does pays nothing for it.
+  const text = __blitz_part;
+  const made = {};
+  const part = (name) => (made[name] ??= (0, eval)(text(name)));
+  // A global of that kind is found by the object placed just above the window's own
+  // prototype, which is asked only for a name nothing else has: no function is made for it
+  // until then. (A missed lookup of a global costs 0.4 microseconds through it, against 0.1.)
+  const lazy = Object.create(null);
+  const onDemand = (name, globals, replace = false) => {
+    for (const global of globals) {
+      if (replace) delete globalThis[global];
+      else if (global in globalThis) continue;
+      lazy[global] = name;
+    }
+  };
+  {
+    const top = Object.getPrototypeOf(globalThis);
+    Object.setPrototypeOf(top, new Proxy(Object.getPrototypeOf(top), {
+      has(target, key) { return key in lazy || key in target; },
+      get(target, key, receiver) {
+        const name = typeof key === "string" ? lazy[key] : undefined;
+        if (name === undefined) return Reflect.get(target, key, receiver);
+        const value = part(name)[key];
+        Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+        return value;
+      },
+    }));
+  }
+  // The same for members of a prototype: `key` names the part's table of descriptors.
+  const members = (object, name, key, list) => {
+    for (const member of list.split(" ")) {
+      if (member in object) continue;
+      const descriptor = () => part(name)[key][member];
+      Object.defineProperty(object, member, {
+        configurable: true,
+        get() { const real = descriptor(); return real.get ? real.get.call(this) : real.value; },
+        set(value) {
+          const real = descriptor();
+          if (real.set) real.set.call(this, value);
+          else Object.defineProperty(this, member, { value, writable: true, enumerable: true, configurable: true });
+        },
+      });
+    }
+  };
+  // The bindings' `EventTarget` names an interface and can make nothing: this one replaces it.
+  onDemand("events", ["EventTarget"], true);
+  onDemand("events", ["AbortController", "AbortSignal"]);
+  onDemand("xhr", ["XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"]);
+  onDemand("walker", ["TreeWalker", "NodeIterator"]);
+  onDemand("page", ["localStorage", "sessionStorage", "matchMedia"]);
+  onDemand("observers", ["MutationObserver", "IntersectionObserver", "ResizeObserver", "PerformanceObserver"]);
+  onDemand("custom", ["customElements"]);
+  // The bindings stub a few of these themselves, as names nothing is an instance of.
+  onDemand("interfaces", (
+    "HTMLAnchorElement HTMLAreaElement HTMLAudioElement HTMLBodyElement HTMLBRElement " +
+    "HTMLButtonElement HTMLCanvasElement HTMLDetailsElement HTMLDialogElement HTMLDivElement " +
+    "HTMLFormElement HTMLHeadElement HTMLHeadingElement HTMLHtmlElement HTMLIFrameElement " +
+    "HTMLImageElement HTMLInputElement HTMLLabelElement HTMLLIElement HTMLLinkElement " +
+    "HTMLMediaElement HTMLMetaElement HTMLOListElement HTMLOptionElement HTMLParagraphElement " +
+    "HTMLPreElement HTMLScriptElement HTMLSelectElement HTMLSlotElement HTMLSpanElement " +
+    "HTMLStyleElement HTMLTableElement HTMLTemplateElement HTMLTextAreaElement " +
+    "HTMLTitleElement HTMLUListElement HTMLVideoElement HTMLUnknownElement SVGSVGElement " +
+    "ShadowRoot NodeList HTMLCollection"
+  ).split(" "), true);
+  members(Document.prototype, "page", "document", "cookie");
+  members(Element.prototype, "dom", "element", "insertAdjacentHTML insertAdjacentElement insertAdjacentText");
+  members(Node.prototype, "dom", "node", "compareDocumentPosition isSameNode isEqualNode normalize");
+
   // `location.hash = ...` changed a plain property and told nobody. It now updates
   // `location.href` and fires `hashchange`, which is how small routers work. `history.pushState`
   // changes the address without that event, so it is let through quietly.
@@ -57,101 +126,6 @@
     }
   }
 
-  // `document.cookie` did not exist, and a script that reads it (most of the web's first
-  // inline script does) died on `undefined.match`. This is a jar the page's scripts can read
-  // and write for as long as the page lives. It is not the network's jar: what is set here is
-  // not sent to the server, and what the server set is not seen here.
-  if (!("cookie" in Document.prototype)) {
-    const jar = new Map();
-    Object.defineProperty(Document.prototype, "cookie", {
-      configurable: true,
-      enumerable: true,
-      get() {
-        const now = Date.now();
-        const live = [];
-        for (const [name, cookie] of jar) {
-          if (cookie.expires !== null && cookie.expires <= now) jar.delete(name);
-          else live.push(name === "" ? cookie.value : name + "=" + cookie.value);
-        }
-        return live.join("; ");
-      },
-      set(text) {
-        const [pair, ...attributes] = String(text).split(";");
-        const eq = pair.indexOf("=");
-        const name = (eq < 0 ? "" : pair.slice(0, eq)).trim();
-        const value = (eq < 0 ? pair : pair.slice(eq + 1)).trim();
-        let expires = null;
-        for (const attribute of attributes) {
-          const [key, ...rest] = attribute.split("=");
-          const setting = rest.join("=").trim();
-          if (key.trim().toLowerCase() === "max-age" && setting !== "" && !Number.isNaN(Number(setting))) {
-            expires = Date.now() + Number(setting) * 1000;
-          } else if (key.trim().toLowerCase() === "expires" && expires === null) {
-            const at = Date.parse(setting);
-            if (!Number.isNaN(at)) expires = at;
-          }
-        }
-        if (expires !== null && expires <= Date.now()) jar.delete(name);
-        else jar.set(name, { value, expires });
-      },
-    });
-  }
-
-  // `localStorage` and `sessionStorage` did not exist. These keep what a page stores for as
-  // long as the page lives, which is what a private window does; nothing reaches the disk yet.
-  const storage = () => {
-    const items = new Map();
-    const methods = {
-      getItem(key) { key = String(key); return items.has(key) ? items.get(key) : null; },
-      setItem(key, value) { items.set(String(key), String(value)); },
-      removeItem(key) { items.delete(String(key)); },
-      clear() { items.clear(); },
-      key(index) { return [...items.keys()][index] ?? null; },
-    };
-    // `localStorage.name` and `localStorage.name = value` are items too.
-    return new Proxy(methods, {
-      get(target, key) {
-        if (key === "length") return items.size;
-        if (typeof key !== "string" || key in target) return target[key];
-        return items.has(key) ? items.get(key) : undefined;
-      },
-      set(target, key, value) {
-        if (typeof key === "string" && !(key in target)) items.set(key, String(value));
-        return true;
-      },
-      has(target, key) { return key in target || key === "length" || items.has(key); },
-      deleteProperty(target, key) { items.delete(key); return true; },
-      ownKeys() { return [...items.keys()]; },
-      getOwnPropertyDescriptor(target, key) {
-        return items.has(key) ? { value: items.get(key), writable: true, enumerable: true, configurable: true } : undefined;
-      },
-    });
-  };
-  for (const name of ["localStorage", "sessionStorage"]) {
-    if (!(name in globalThis)) globalThis[name] = storage();
-  }
-
-  // Every element here has one prototype, so `x instanceof HTMLLinkElement` cannot be answered
-  // truthfully; but a script that only names the interface must not die on a ReferenceError.
-  // These answer false, like the ones the bindings already stub.
-  for (const name of [
-    "HTMLAnchorElement", "HTMLAreaElement", "HTMLAudioElement", "HTMLBodyElement", "HTMLBRElement",
-    "HTMLCanvasElement", "HTMLDetailsElement", "HTMLDialogElement", "HTMLDivElement",
-    "HTMLFormElement", "HTMLHeadElement", "HTMLHeadingElement", "HTMLHtmlElement", "HTMLLabelElement",
-    "HTMLLIElement", "HTMLLinkElement", "HTMLMediaElement", "HTMLMetaElement", "HTMLOListElement",
-    "HTMLOptionElement", "HTMLParagraphElement", "HTMLPreElement", "HTMLScriptElement",
-    "HTMLSlotElement", "HTMLSpanElement", "HTMLStyleElement", "HTMLTableElement",
-    "HTMLTemplateElement", "HTMLTitleElement", "HTMLUListElement", "HTMLUnknownElement",
-    "HTMLVideoElement", "SVGSVGElement", "ShadowRoot", "NodeList", "HTMLCollection",
-  ]) {
-    if (!(name in globalThis)) {
-      const stub = function () { throw new TypeError("Illegal constructor"); };
-      Object.defineProperty(stub, "name", { value: name });
-      stub.prototype = {};
-      globalThis[name] = stub;
-    }
-  }
-
   // ---- Small things scripts read or call on their first line, each missing from the
   // bindings. `add` never replaces something the bindings gain later.
   const add = (object, members) => {
@@ -160,26 +134,7 @@
     }
   };
 
-  const place = (element, position, nodes) => {
-    const parent = element.parentNode;
-    switch (String(position).toLowerCase()) {
-      case "beforebegin": for (const node of nodes) parent?.insertBefore(node, element); break;
-      case "afterbegin": { const first = element.firstChild; for (const node of nodes) element.insertBefore(node, first); break; }
-      case "beforeend": for (const node of nodes) element.appendChild(node); break;
-      case "afterend": { const next = element.nextSibling; for (const node of nodes) parent?.insertBefore(node, next); break; }
-      default: throw new DOMException("The value provided ('" + position + "') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.", "SyntaxError");
-    }
-  };
   add(Element.prototype, {
-    insertAdjacentHTML(position, html) {
-      // Parsed as the children of the element the new nodes will sit in.
-      const inside = /^(afterbegin|beforeend)$/i.test(String(position)) ? this : this.parentNode;
-      const holder = document.createElement(inside && inside.tagName ? inside.tagName : "div");
-      holder.innerHTML = String(html);
-      place(this, position, [...holder.childNodes]);
-    },
-    insertAdjacentElement(position, element) { place(this, position, [element]); return element; },
-    insertAdjacentText(position, text) { place(this, position, [document.createTextNode(String(text))]); },
     toggleAttribute(name, force) {
       const has = this.hasAttribute(name);
       const want = force === undefined ? !has : Boolean(force);
@@ -254,141 +209,47 @@
     sendBeacon() { return false; },
   });
 
-  // `matchMedia`, for the questions scripts ask in practice: sizes of the window and what the
-  // person prefers. A feature it does not know does not match.
-  if (!("matchMedia" in globalThis)) {
-    const px = (text) => {
-      const [, number, unit] = /^(-?[\d.]+)(px|em|rem)?$/.exec(text.trim()) || [];
-      return number === undefined ? NaN : Number(number) * (unit === "em" || unit === "rem" ? 16 : 1);
-    };
-    const feature = (text) => {
-      const [name, value = ""] = text.split(":").map((part) => part.trim().toLowerCase());
-      switch (name) {
-        case "min-width": return innerWidth >= px(value);
-        case "max-width": return innerWidth <= px(value);
-        case "min-height": return innerHeight >= px(value);
-        case "max-height": return innerHeight <= px(value);
-        case "orientation": return value === (innerWidth >= innerHeight ? "landscape" : "portrait");
-        case "prefers-color-scheme": return value === "light";
-        case "prefers-reduced-motion": return value === "no-preference";
-        case "prefers-contrast": return value === "no-preference";
-        case "hover": case "any-hover": return value === "" || value === "hover";
-        case "pointer": case "any-pointer": return value === "" || value === "fine";
-        case "display-mode": return value === "browser";
-        default: return false;
-      }
-    };
-    const one = (query) => {
-      let text = query.trim().toLowerCase();
-      const negated = text.startsWith("not ");
-      if (negated) text = text.slice(4);
-      const matches = text.replace(/^only /, "").split(/\s+and\s+/).every((part) => {
-        part = part.trim();
-        if (part === "" || part === "all" || part === "screen") return true;
-        if (part === "print" || part === "speech") return false;
-        return part.startsWith("(") && part.endsWith(")") ? feature(part.slice(1, -1)) : false;
-      });
-      return negated ? !matches : matches;
-    };
-    const lists = new Set();
-    globalThis.matchMedia = (query) => {
-      const media = String(query);
-      const listeners = new Set();
-      let onchange = null;
-      const list = {
-        media,
-        get matches() { return media.split(",").some(one); },
-        get onchange() { return onchange; },
-        set onchange(handler) { onchange = handler; lists.add(list); },
-        addEventListener(type, listener) { if (type === "change" && listener) { listeners.add(listener); lists.add(list); } },
-        removeEventListener(type, listener) { listeners.delete(listener); },
-        addListener(listener) { this.addEventListener("change", listener); },
-        removeListener(listener) { listeners.delete(listener); },
-        dispatchEvent() { return true; },
-      };
-      list.was = list.matches;
-      list.tell = () => {
-        const now = list.matches;
-        if (now === list.was) return;
-        list.was = now;
-        const event = { type: "change", media, matches: now, target: list, currentTarget: list };
-        for (const listener of [...listeners, ...(typeof onchange === "function" ? [onchange] : [])]) {
-          try { typeof listener === "function" ? listener.call(list, event) : listener.handleEvent(event); }
-          catch (error) { reportError(error); }
-        }
-      };
-      return list;
-    };
-    addEventListener("resize", () => { for (const list of lists) list.tell(); });
-  }
-
-  // Custom elements can be registered and are never brought to life: no constructor runs and
-  // no `connectedCallback` is called. A page built from them shows what its markup alone shows.
-  if (!("customElements" in globalThis)) {
-    const defined = new Map();
-    const waiting = new Map();
-    globalThis.customElements = {
-      define(name, constructor) {
-        name = String(name);
-        if (defined.has(name)) throw new DOMException("'" + name + "' has already been defined", "NotSupportedError");
-        defined.set(name, constructor);
-        for (const resolve of waiting.get(name) || []) resolve(constructor);
-        waiting.delete(name);
-      },
-      get(name) { return defined.get(String(name)); },
-      getName(constructor) { for (const [name, known] of defined) if (known === constructor) return name; return null; },
-      whenDefined(name) {
-        name = String(name);
-        if (defined.has(name)) return Promise.resolve(defined.get(name));
-        return new Promise((resolve) => { waiting.set(name, [...(waiting.get(name) || []), resolve]); });
-      },
-      upgrade() {},
-    };
-  }
-
-  // The observers. None of them watches anything yet. So that a page waiting to be told its
-  // content is on screen does not wait forever, IntersectionObserver reports each element as
-  // fully visible once, and ResizeObserver reports each element's size once. MutationObserver
-  // never reports: a script that relies on it will not see the page change.
-  const later = (run) => setTimeout(run, 0);
-  add(globalThis, {
-    MutationObserver: class MutationObserver {
-      constructor(callback) { if (typeof callback !== "function") throw new TypeError("MutationObserver needs a function"); }
-      observe() {} disconnect() {} takeRecords() { return []; }
-    },
-    IntersectionObserver: class IntersectionObserver {
-      #callback; #live = true;
-      constructor(callback, options) { this.#callback = callback; this.root = options?.root ?? null; this.rootMargin = "0px"; this.thresholds = [0]; }
-      observe(target) {
-        later(() => {
-          if (!this.#live) return;
-          const rect = target.getBoundingClientRect();
-          this.#callback([{ target, isIntersecting: true, intersectionRatio: 1, time: __blitz_now(),
-            boundingClientRect: rect, intersectionRect: rect, rootBounds: null }], this);
-        });
-      }
-      unobserve() {} disconnect() { this.#live = false; } takeRecords() { return []; }
-    },
-    ResizeObserver: class ResizeObserver {
-      #callback; #live = true;
-      constructor(callback) { this.#callback = callback; }
-      observe(target) {
-        later(() => {
-          if (!this.#live) return;
-          const rect = target.getBoundingClientRect();
-          const size = [{ inlineSize: rect.width, blockSize: rect.height }];
-          this.#callback([{ target, contentRect: rect, borderBoxSize: size, contentBoxSize: size, devicePixelContentBoxSize: size }], this);
-        });
-      }
-      unobserve() {} disconnect() { this.#live = false; }
-    },
-    PerformanceObserver: class PerformanceObserver {
-      static supportedEntryTypes = [];
-      observe() {} disconnect() {} takeRecords() { return []; }
-    },
-  });
-
   // ---- What follows was found by loading real sites (docs/perf/SITES-2026-12-11.md).
+
+  // Small element members the bindings lack. (Attributes as properties, `script.src` and the
+  // like, are native: vendor/blitz-vibey-script/src/dom/element/reflect.rs.)
+  {
+    const proto = Element.prototype;
+    add(proto, {
+      get text() { return this.textContent; },
+      set text(value) { this.textContent = value; },
+      get currentSrc() { return this.src; },
+      get complete() { return true; },
+      get naturalWidth() { return this.width; },
+      get naturalHeight() { return this.height; },
+      get isContentEditable() { return false; },
+      get contentEditable() { return this.getAttribute("contenteditable") ?? "inherit"; },
+      set contentEditable(value) { this.setAttribute("contenteditable", value); },
+      hasAttributes() { return this.getAttributeNames().length > 0; },
+      // Namespaced attributes are kept under their plain names.
+      getAttributeNS(namespace, name) { return this.getAttribute(name); },
+      setAttributeNS(namespace, name, value) { this.setAttribute(String(name).replace(/^.*:/, ""), value); },
+      removeAttributeNS(namespace, name) { this.removeAttribute(name); },
+      hasAttributeNS(namespace, name) { return this.hasAttribute(name); },
+      getAttributeNode(name) {
+        const value = this.getAttribute(name);
+        return value === null ? null : { name, localName: name, value, specified: true, ownerElement: this, nodeType: 2 };
+      },
+    });
+  }
+
+  {
+    const positions = {
+      DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2, DOCUMENT_POSITION_FOLLOWING: 4,
+      DOCUMENT_POSITION_CONTAINS: 8, DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32,
+    };
+    add(Node, positions);
+    add(Node.prototype, { ...positions, getRootNode() { let node = this; while (node.parentNode) node = node.parentNode; return node; } });
+  }
+  add(Document.prototype, {
+    importNode(node, deep = false) { return node.cloneNode(deep); },
+    adoptNode(node) { node.parentNode?.removeChild(node); return node; },
+  });
 
   // `new Image()` is an `<img>` that is not in the page yet.
   if (!("Image" in globalThis)) {
@@ -400,32 +261,6 @@
     };
   }
 
-  // Large and seldom wanted: kept as text, and compiled when a page first names one of them.
-  // A page that never does pays for a string.
-  const parts = globalThis.__wisp_parts || {};
-  delete globalThis.__wisp_parts;
-  const made = {};
-  const part = (name) => (made[name] ??= (0, eval)(parts[name]));
-  // Each stays an accessor for good. Turning it into a plain property once the part is made
-  // would be the natural thing, and the engine gets that wrong: code that has already read
-  // the accessor once goes on calling what is now the value as if it were the getter.
-  const onDemand = (name, globals, replace = false) => {
-    for (const global of globals) {
-      if (global in globalThis && !replace) continue;
-      let own = false;
-      let value;
-      Object.defineProperty(globalThis, global, {
-        configurable: true,
-        get() { return own ? value : part(name)[global]; },
-        set(next) { own = true; value = next; },
-      });
-    }
-  };
-  // The bindings' `EventTarget` names an interface and can make nothing: this one replaces it.
-  onDemand("events", ["EventTarget"], true);
-  onDemand("events", ["AbortController", "AbortSignal"]);
-  onDemand("xhr", ["XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"]);
-  onDemand("walker", ["TreeWalker", "NodeIterator"]);
   if (!("NodeFilter" in globalThis)) {
     globalThis.NodeFilter = {
       FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,

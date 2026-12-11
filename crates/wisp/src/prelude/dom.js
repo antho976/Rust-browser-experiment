@@ -1,0 +1,48 @@
+// Members of nodes and elements that are long to write and seldom called. Compiled the first
+// time a page uses one of them.
+(() => {
+  "use strict";
+  const place = (element, position, nodes) => {
+    const parent = element.parentNode;
+    switch (String(position).toLowerCase()) {
+      case "beforebegin": for (const node of nodes) parent?.insertBefore(node, element); break;
+      case "afterbegin": { const first = element.firstChild; for (const node of nodes) element.insertBefore(node, first); break; }
+      case "beforeend": for (const node of nodes) element.appendChild(node); break;
+      case "afterend": { const next = element.nextSibling; for (const node of nodes) parent?.insertBefore(node, next); break; }
+      default: throw new DOMException("The value provided ('" + position + "') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.", "SyntaxError");
+    }
+  };
+  const element = {
+    insertAdjacentHTML(position, html) {
+      // Parsed as the children of the element the new nodes will sit in.
+      const inside = /^(afterbegin|beforeend)$/i.test(String(position)) ? this : this.parentNode;
+      const holder = document.createElement(inside && inside.tagName ? inside.tagName : "div");
+      holder.innerHTML = String(html);
+      place(this, position, [...holder.childNodes]);
+    },
+    insertAdjacentElement(position, element) { place(this, position, [element]); return element; },
+    insertAdjacentText(position, text) { place(this, position, [document.createTextNode(String(text))]); },
+  };
+  // Where one node stands to another.
+  const node = {
+    compareDocumentPosition(other) {
+      if (other === this) return 0;
+      const path = (node) => { const up = []; for (; node; node = node.parentNode) up.unshift(node); return up; };
+      const mine = path(this);
+      const theirs = path(other);
+      if (mine[0] !== theirs[0]) return 1 | 32 | 4;
+      let at = 0;
+      while (at < mine.length && at < theirs.length && mine[at] === theirs[at]) at++;
+      if (at === mine.length) return 16 | 4;
+      if (at === theirs.length) return 8 | 2;
+      for (let node = mine[at].nextSibling; node; node = node.nextSibling) if (node === theirs[at]) return 4;
+      return 2;
+    },
+    isSameNode(other) { return other === this; },
+    isEqualNode(other) {
+      return !!other && (other === this || (other.nodeType === this.nodeType && (this.nodeType === 1 ? other.outerHTML === this.outerHTML : other.nodeValue === this.nodeValue)));
+    },
+    normalize() {},
+  };
+  return { element: Object.getOwnPropertyDescriptors(element), node: Object.getOwnPropertyDescriptors(node) };
+})()

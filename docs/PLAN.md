@@ -86,8 +86,8 @@ renders without playback.
 Started 2026-12-11; the list and where each site stands is in `docs/perf/SITES-2026-12-11.md`.
 Done so far: a current `User-Agent`, import maps and `import.meta.url`, `fetch()` with
 methods, headers and bodies under a same-origin rule (CORS, no cookies across origins),
-`XMLHttpRequest`, `AbortController`, `EventTarget`, `TreeWalker`. Next: attributes as
-properties, custom elements that come to life, `MutationObserver` that reports.
+`XMLHttpRequest`, `AbortController`, `EventTarget`, `TreeWalker`, attributes as properties.
+Next: custom elements that come to life, `MutationObserver` that reports.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -175,8 +175,16 @@ Things the readings showed and nobody has explained or acted on yet.
 - Small memory pages cost the table 12 ms of page faults on a cold load
   (`docs/perf/MEMORY-2026-12-10.md`). Having the allocator ask the kernel to populate what it
   is about to hand out is untried.
-- Every scripted page has the engine read 106 KiB of the bindings' own JavaScript and Wisp's
-  19 KiB prelude: about 10 ms. Boa cannot snapshot a started engine.
+- Every scripted page has the engine compile the bindings' own JavaScript (62 kB) before the
+  page's first script: a one-line page costs 12.7 MiB and 23 ms against 8.4 MiB and 14 ms for
+  the same page with no script, and Boa cannot snapshot a started engine. Script compiled at
+  startup costs about 0.2 ms and 37 KiB a kilobyte, a function object 0.4 to 0.6 KiB
+  (`docs/perf/SITES-2026-12-11.md`). Wisp's prelude is now compiled on demand (1.45 ms,
+  0.43 MiB); the bindings' own files are not, and `stylesheets.js` alone is 22 kB that most
+  pages never use. Untried: the same treatment for them.
+- `--stats` reads memory without collecting the engine's garbage first, so a small change in
+  script can move the reading by more than it holds. A reading after a forced collection
+  would be the steadier number to compare builds by.
 - The disk cache has no size limit and nothing evicts from it.
 - A scripted page with a repeating timer makes a headless load wait 250 ms (it runs timers
   that far ahead, then stops). Cold-load times of such pages include that wait.

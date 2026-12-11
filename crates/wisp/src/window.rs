@@ -2330,6 +2330,29 @@ mod tests {
     }
 
     #[test]
+    fn an_element_gives_its_attributes_as_properties() {
+        let page = "<!doctype html><body><p id='out'>-</p><p id='kinds'>-</p>\
+            <a id='a' href='/x' target='_blank' title='T'>a</a><img id='i' src='p.png' alt='A'>\
+            <input id='n' name='nm' required maxlength='7'><ul id='u'><li id='one'>1</li><li id='two'><b id='deep'>2</b></li></ul>\
+            <script id='s' src='/s.js' defer></script><script>\
+            const g = (id) => document.getElementById(id);\
+            g('a').rel = 'noopener'; g('n').required = false; g('i').tabIndex = 3;\
+            g('out').textContent = [g('a').target, g('a').title, g('a').getAttribute('rel'), g('i').src === new URL('p.png', location.href).href,\
+              g('i').alt, g('n').name, g('n').hasAttribute('required'), g('n').maxLength, g('s').src.endsWith('/s.js'), g('s').defer, g('s').async,\
+              g('u').tabIndex, g('a').tabIndex, g('i').getAttribute('tabindex'), g('u').title === '', g('i').crossOrigin === null].join(' ');\
+            const before = g('one').compareDocumentPosition(g('deep'));\
+            g('kinds').textContent = [g('i') instanceof HTMLImageElement, g('a') instanceof HTMLImageElement, g('a') instanceof HTMLAnchorElement,\
+              g('u') instanceof HTMLElement, (before & Node.DOCUMENT_POSITION_FOLLOWING) !== 0, g('deep').compareDocumentPosition(g('u')) & 8,\
+              g('u').compareDocumentPosition(g('deep')) & 16, g('deep').getRootNode() === document, document.importNode(g('u'), true).children.length].join(' ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into()), ("/s.js", NONE, 200, "1".into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "_blank T noopener true A nm false 7 true true false -1 0 3 true true");
+        wait_for_text(&mut browser, "kinds", "true false true true true 8 16 true 2");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
     fn a_script_can_make_its_own_event_targets_and_walk_the_tree() {
         let page = "<!doctype html><body><div id='tree'>one<b>two<!-- not this --></b><i hidden>three</i>four</div>\
             <p id='walk'>-</p><p id='heard'>-</p><script>\
