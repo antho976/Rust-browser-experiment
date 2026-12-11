@@ -290,7 +290,7 @@ impl ScriptDocument {
 
     /// wisp: how many `fetch()`es are begun and not yet answered.
     pub fn pending_fetches(&self) -> usize {
-        self.runtime.ctx.state.borrow().pending_fetches.len()
+        self.runtime.ctx.state.borrow().pending_fetches.len() + self.runtime.waiting_scripts()
     }
 
     /// Evaluate arbitrary JavaScript code in the document's script context
@@ -575,9 +575,14 @@ impl Document for ScriptDocument {
         // wisp: settle the `fetch()`es whose answers have arrived
         let answers = self.fetcher.borrow().answers();
         for (id, answer) in answers {
-            self.runtime.finish_fetch(id, answer);
+            // wisp: an answer is a script the page added, or a `fetch()`'s
+            if let Some(answer) = self.runtime.script_arrived(id, answer) {
+                self.runtime.finish_fetch(id, answer);
+            }
             ran = true;
         }
+        // wisp: the scripts the page added whose text is here
+        ran |= self.runtime.run_arrived_scripts();
 
         // Dispatch events queued on the document by scripts (e.g. focus events from
         // `element.focus()`) or by the embedder since it was last driven

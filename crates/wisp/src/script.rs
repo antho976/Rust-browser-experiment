@@ -32,6 +32,20 @@ pub fn enabled() -> bool {
     !DISABLED.load(Ordering::Relaxed)
 }
 
+/// The errors printed so far. Kept only when `WISP_JS_LOG` is set, for `--eval`.
+static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Print a page's script errors when `WISP_JS_LOG` is set.
+fn log_errors(errors: &[String]) {
+    if std::env::var_os("WISP_JS_LOG").is_none() {
+        return;
+    }
+    for error in errors {
+        eprintln!("wisp: js: {error}");
+    }
+    LOGGED.lock().unwrap().extend(errors.iter().cloned());
+}
+
 /// What running a page's scripts took.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Ran {
@@ -71,6 +85,15 @@ impl PageDoc {
         }
     }
 
+    /// The errors the page's scripts have thrown since they were last asked for: those of a
+    /// timer, of a script the page added, of a callback. Printed when `WISP_JS_LOG` is set.
+    pub fn later_errors(&mut self) -> usize {
+        let Self::Scripted(document) = self else { return 0 };
+        let errors = document.take_js_errors();
+        log_errors(&errors);
+        errors.len()
+    }
+
     /// How long until a timer the page set is due, if it set one.
     pub fn next_timer(&self) -> Option<Duration> {
         match self {
@@ -95,11 +118,22 @@ impl PageDoc {
     pub fn eval(&mut self, expression: &str) -> Option<String> {
         let Self::Scripted(document) = self else { return None };
         // As a string of escapes, so the expression cannot close the wrapper it is run in.
-        let mut literal = String::from("\"");
-        for unit in expression.encode_utf16() {
-            literal.push_str(&format!("\\u{unit:04x}"));
+        let escaped = |text: &str| {
+            let mut literal = String::from("\"");
+            for unit in text.encode_utf16() {
+                literal.push_str(&format!("\\u{unit:04x}"));
+            }
+            literal.push('"');
+            literal
+        };
+        let literal = escaped(expression);
+        // With `WISP_JS_LOG`, the expression can read this load's errors as `wispErrors`: a
+        // page that serves different code each time has to be asked about the lines its
+        // errors name in the same load.
+        let logged = LOGGED.lock().unwrap().iter().map(|error| escaped(error)).collect::<Vec<_>>().join(",");
+        if !logged.is_empty() {
+            document.eval(&format!("globalThis.wispErrors = [{logged}];"));
         }
-        literal.push('"');
         document.eval(&format!(
             "try {{ __blitz_send_message(String((0, eval)({literal}))); }} \
              catch (error) {{ __blitz_send_message('threw ' + error); }}"
@@ -227,10 +261,8 @@ impl Scripted {
         let errors = document.take_js_errors();
         if std::env::var_os("WISP_JS_LOG").is_some() {
             eprintln!("wisp: js: prelude {prelude_ms:.2} ms");
-            for error in &errors {
-                eprintln!("wisp: js: {error}");
-            }
         }
+        log_errors(&errors);
         let ran = Ran { external, ms: began.elapsed().as_secs_f64() * 1e3, errors: errors.len() };
         (PageDoc::Scripted(Box::new(document)), ran)
     }

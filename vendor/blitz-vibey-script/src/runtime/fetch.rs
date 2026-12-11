@@ -128,7 +128,7 @@ pub(super) fn fetch_begin(
         Some(body) if !body.is_null_or_undefined() => Some(text(body, context)?),
         _ => None,
     };
-    let request = crate::fetch::FetchRequest { url, method, headers, body, document: base_url };
+    let request = crate::fetch::FetchRequest { url, method, headers, body, document: base_url, script: false };
     if !fetcher.borrow().begin(id, &request) {
         return Ok(JsValue::null());
     }

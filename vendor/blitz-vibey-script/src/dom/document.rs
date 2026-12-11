@@ -201,6 +201,9 @@ fn create_element(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
         let mut doc = ctx.doc.borrow_mut();
         doc.mutate().create_element(qual_name(&tag), Vec::new())
     };
+    if tag == "script" {
+        super::reactions::fresh_script(&ctx, node_id);
+    }
     super::reactions::made(&ctx, node_id);
     Ok(node_wrapper(&ctx, node_id, context).into())
 }
@@ -215,6 +218,9 @@ fn create_element_ns(this: &JsValue, args: &[JsValue], context: &mut Context) ->
         doc.mutate()
             .create_element(qual_name_ns(&tag, &ns), Vec::new())
     };
+    if tag == "script" && ns == "http://www.w3.org/1999/xhtml" {
+        super::reactions::fresh_script(&ctx, node_id);
+    }
     super::reactions::made(&ctx, node_id);
     Ok(node_wrapper(&ctx, node_id, context).into())
 }

@@ -50,7 +50,7 @@ fn note(ctx: &DomCtx, change: Change) {
     PENDING.set(true);
 }
 
-fn connected(doc: &BaseDocument, mut id: NodeId) -> bool {
+pub(crate) fn connected(doc: &BaseDocument, mut id: NodeId) -> bool {
     let root = doc.root_node().id;
     loop {
         if id == root {
@@ -102,7 +102,21 @@ pub(crate) fn left(ctx: &DomCtx, gone: Vec<Gone>) {
     }
 }
 
+/// A script element a script made: it starts once it is in the page with something to run
+/// (see `runtime/inserted.rs`).
+pub(crate) fn fresh_script(ctx: &DomCtx, node: NodeId) {
+    ctx.state.borrow_mut().fresh_scripts.push(node);
+}
+
+/// Something changed that may have made a waiting script element ready to start.
+pub(crate) fn scripts_may_start(ctx: &DomCtx) {
+    if !ctx.state.borrow().fresh_scripts.is_empty() {
+        PENDING.set(true);
+    }
+}
+
 pub(crate) fn joined(ctx: &DomCtx, parent: NodeId, nodes: &[NodeId]) {
+    scripts_may_start(ctx);
     if !nodes.is_empty() && watching(ctx) {
         note(ctx, Change::Added { parent, nodes: nodes.to_vec() });
     }
@@ -148,6 +162,7 @@ pub(crate) fn flush(context: &mut Context) {
         return;
     }
     let Ok(ctx) = dom_ctx(context) else { return };
+    crate::runtime::inserted::start(&ctx, context);
     let (handler, changes) = {
         let mut state = ctx.state.borrow_mut();
         (state.reactions.clone(), std::mem::take(&mut state.changes))

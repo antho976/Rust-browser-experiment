@@ -32,6 +32,9 @@ pub(crate) fn write_attr(ctx: &DomCtx, node_id: NodeId, name: &str, value: &str)
     if let Some(old) = old {
         crate::dom::reactions::attribute(ctx, node_id, name, old);
     }
+    if name == "src" {
+        crate::dom::reactions::scripts_may_start(ctx);
+    }
 }
 
 pub(super) fn clear_attr(ctx: &DomCtx, node_id: NodeId, name: &str) {

@@ -113,6 +113,10 @@ pub(crate) struct RuntimeState {
     pub reactions: Option<JsObject>,
     /// wisp: what changed since that function was last called
     pub changes: Vec<crate::dom::reactions::Change>,
+    /// wisp: script elements a script made, which have not started (`runtime/inserted.rs`)
+    pub fresh_scripts: Vec<NodeId>,
+    /// wisp: those that started and wait for their text, in the order they were added
+    pub waiting_scripts: crate::runtime::inserted::Queue,
     /// wisp: the `<script>` element whose code is running (`document.currentScript`)
     pub current_script: Option<NodeId>,
 }

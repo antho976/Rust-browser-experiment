@@ -93,7 +93,7 @@ pub fn may_read_at_once(document: Option<&Url>, url: &Url) -> bool {
 
 /// Carry out a script's request under those rules.
 pub async fn ask(provider: &Provider, request: FetchRequest) -> Result<FetchAnswer, String> {
-    let FetchRequest { url, method, headers, body, document } = request;
+    let FetchRequest { url, method, headers, body, document, script } = request;
     if matches!(method.as_str(), "CONNECT" | "TRACE" | "TRACK") {
         return Err(format!("{method} is not a method a page may use"));
     }
@@ -175,7 +175,8 @@ pub async fn ask(provider: &Provider, request: FetchRequest) -> Result<FetchAnsw
         answer = provider.ask(request, false).await.map_err(|error| error.to_string())?;
         landed = Url::parse(&answer.url).unwrap_or(landed);
     }
-    if !same(&landed) && !readable(&origin, &answer.headers) {
+    // A script the page added is run, not read: any origin may be the source of one.
+    if !script && !same(&landed) && !readable(&origin, &answer.headers) {
         return Err(format!("{} does not let a page from {origin} read this", origin_of(&landed)));
     }
     Ok(FetchAnswer {

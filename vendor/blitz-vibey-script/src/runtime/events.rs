@@ -385,6 +385,24 @@ impl ScriptRuntime {
         ran
     }
 
+    /// wisp: dispatch a simple event that does not bubble (`load`, `error`) at one node
+    pub fn dispatch_node_event(&mut self, node_id: NodeId, name: &str) -> bool {
+        let mut event_state = EventState::default();
+        let ran = Self::dispatch_event_inner(
+            &self.ctx,
+            &mut self.context,
+            &[node_id],
+            name,
+            false,
+            |ctx, target, context| create_event(ctx, name, false, false, target, context),
+            &mut event_state,
+        );
+        if ran {
+            self.run_jobs("event microtasks");
+        }
+        ran
+    }
+
     /// Dispatch a simple event (e.g. `load`) targeting the window
     pub fn dispatch_window_event(&mut self, name: &str) -> bool {
         let ctx = self.ctx.clone();

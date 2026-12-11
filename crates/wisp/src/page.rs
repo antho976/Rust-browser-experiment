@@ -256,6 +256,8 @@ impl Loader {
             while self.woken.try_recv().is_ok() {}
         }
         times.resources_ms = ms(t);
+        // What went wrong after the parser's scripts had run counts as well.
+        times.script.errors += document.later_errors();
 
         let t = Instant::now();
         document.inner_mut().resolve_at_time_origin();

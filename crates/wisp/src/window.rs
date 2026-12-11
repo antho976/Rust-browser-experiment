@@ -2426,6 +2426,55 @@ mod tests {
     }
 
     #[test]
+    fn a_script_a_script_adds_runs() {
+        // Text runs inside the call that put it in the page; a `src` runs when it has come,
+        // in the order added, and the element hears `load` or `error`. Markup set through
+        // `innerHTML` makes script elements that never run.
+        let page = "<!doctype html><head></head><body><p id='out'>-</p><p id='inert'>-</p><script>\
+            window.log = [];\
+            const show = () => { document.getElementById('out').textContent = log.join(' '); };\
+            const inline = document.createElement('script');\
+            inline.id = 'in';\
+            inline.textContent = \"log.push('inline:' + document.currentScript.id)\";\
+            document.head.appendChild(inline);\
+            log.push('after');\
+            const add = (src, id) => {\
+              const script = document.createElement('script');\
+              script.id = id;\
+              script.onload = () => { log.push('load:' + id); show(); };\
+              script.onerror = () => { log.push('error:' + id); show(); };\
+              script.src = src;\
+              document.head.appendChild(script);\
+            };\
+            const module = document.createElement('script');\
+            module.setAttribute('type', 'module');\
+            module.textContent = \"log.push('module')\";\
+            document.head.appendChild(module);\
+            add('/a.js', 'a'); add('/b.js', 'b'); add('/missing.js', 'c');\
+            const late = document.createElement('script');\
+            document.head.appendChild(late);\
+            late.onload = () => { log.push('load:d'); show(); };\
+            late.src = '/d.js';\
+            document.getElementById('inert').innerHTML = \"<script>log.push('never')<\\/script>x\";\
+            document.head.removeChild(inline);\
+            document.head.appendChild(inline);\
+            log.push('end');\
+        </script>";
+        let root = serve(vec![
+            ("/", NONE, 200, page.into()),
+            // The first is the slow one, and still runs first.
+            ("/a.js", Duration::from_millis(150), 200, "log.push('a:' + document.currentScript.id)".into()),
+            ("/b.js", NONE, 200, "log.push('b')".into()),
+            ("/missing.js", NONE, 404, "log.push('never')".into()),
+            ("/d.js", NONE, 200, "log.push('d')".into()),
+        ]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "inline:in after end module a:a load:a b load:b error:c d load:d");
+        assert_eq!(text_of(&browser, "inert"), "log.push('never')x");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
     fn text_comments_and_fragments_are_what_their_interfaces_say() {
         // The last answer is what a shadow DOM polyfill does: it gives a fragment a prototype
         // of its own, made from `DocumentFragment.prototype`, and goes on using it as a node.

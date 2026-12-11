@@ -24,6 +24,8 @@ mod classes;
 mod css;
 mod events;
 mod fetch;
+// wisp: script elements a script adds to the page
+pub(crate) mod inserted;
 mod modules;
 mod timers;
 pub(crate) use timers::FRAME_INTERVAL;
@@ -135,7 +137,9 @@ impl ScriptRuntime {
     }
 
     fn eval_internal(&mut self, code: &str, description: &str) {
-        if let Err(error) = self.context.eval(Source::from_bytes(code)) {
+        // wisp: with the script's address, so an error's stack can say which file it means
+        let path = description.contains("://").then(|| std::path::Path::new(description));
+        if let Err(error) = self.context.eval(Source::from_reader(code.as_bytes(), path)) {
             report_js_error(&self.ctx, &mut self.context, description, &error);
         }
     }

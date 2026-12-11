@@ -92,6 +92,9 @@ pub struct FetchRequest {
     pub body: Option<String>,
     /// The document that asks, for the embedder to decide what one origin may read of another.
     pub document: Option<Url>,
+    /// The answer is a script the page added, to be run and never read by the page: the
+    /// embedder fetches it whatever its origin says about reading.
+    pub script: bool,
 }
 
 /// Whether a document at `document_url` may load `url` (via `<script src>`,
