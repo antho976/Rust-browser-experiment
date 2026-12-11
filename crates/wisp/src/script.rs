@@ -263,6 +263,11 @@ impl Scripted {
         limits.set_stack_size_limit(depth * 32);
         document.eval(include_str!("prelude.js"));
         let prelude_ms = began.elapsed().as_secs_f64() * 1e3;
+        // For finding out what a live page does: a script of the person's own, run before
+        // any of the page's, where it can wrap what the page will call.
+        if let Some(first) = std::env::var_os("WISP_JS_FIRST").and_then(|path| std::fs::read_to_string(path).ok()) {
+            document.eval(&first);
+        }
         document.execute_scripts();
         let errors = document.take_js_errors();
         if std::env::var_os("WISP_JS_LOG").is_some() {
@@ -306,6 +311,7 @@ fn prelude_part(name: &str) -> Option<&'static str> {
         "events" => include_str!("prelude/events.js"),
         "page" => include_str!("prelude/page.js"),
         "dom" => include_str!("prelude/dom.js"),
+        "crypto" => include_str!("prelude/crypto.js"),
         "observers" => include_str!("prelude/observers.js"),
         "reactions" => include_str!("prelude/reactions.js"),
         "range" => include_str!("prelude/range.js"),

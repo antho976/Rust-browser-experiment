@@ -21,7 +21,7 @@ blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c7
 blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false }
 
 # `annex-b`: the web-compatibility parts of the language every browser implements.
-boa_engine = { version = "0.22", git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["annex-b"] }
+boa_engine = { version = "0.22", git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["annex-b", "intl_bundled"] }
 boa_runtime = { version = "0.22", git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
 boa_gc = { version = "0.22", git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
 
@@ -29,6 +29,8 @@ markup5ever = "0.40.0"
 style = { version = "0.25.0", package = "stylo" }
 
 keyboard-types = "0.8"
+# wisp: the system's random bytes, for `crypto.getRandomValues` (in the tree already)
+getrandom = "0.4"
 log = "0.4"
 url = "2.5.0"
 data-url = "0.3.1"

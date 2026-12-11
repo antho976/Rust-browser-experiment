@@ -91,8 +91,23 @@ pub fn may_read_at_once(document: Option<&Url>, url: &Url) -> bool {
     }
 }
 
-/// Carry out a script's request under those rules.
+/// Carry out a script's request under those rules. With `WISP_JS_LOG`, say what was asked
+/// and what came of it: a page that shows "could not load" has usually been refused here.
 pub async fn ask(provider: &Provider, request: FetchRequest) -> Result<FetchAnswer, String> {
+    static TOLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*TOLD.get_or_init(|| std::env::var_os("WISP_JS_LOG").is_some()) {
+        return answer(provider, request).await;
+    }
+    let asked = format!("{} {}", request.method, request.url);
+    let answer = answer(provider, request).await;
+    match &answer {
+        Ok(answer) => eprintln!("wisp: js: asked {asked}: {} ({} bytes)", answer.status, answer.text.len()),
+        Err(error) => eprintln!("wisp: js: asked {asked}: refused, {error}"),
+    }
+    answer
+}
+
+async fn answer(provider: &Provider, request: FetchRequest) -> Result<FetchAnswer, String> {
     let FetchRequest { url, method, headers, body, document, script } = request;
     if matches!(method.as_str(), "CONNECT" | "TRACE" | "TRACK") {
         return Err(format!("{method} is not a method a page may use"));

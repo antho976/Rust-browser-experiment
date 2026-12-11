@@ -2764,6 +2764,29 @@ mod tests {
     }
 
     #[test]
+    fn random_values_and_identifiers() {
+        let page = "<!doctype html><body><p id='out'>-</p><script>\
+            const eight = crypto.getRandomValues(new Uint8Array(64));\
+            const again = crypto.getRandomValues(new Uint8Array(64));\
+            const wide = new Uint32Array(4);\
+            const same = crypto.getRandomValues(wide) === wide;\
+            const part = new Uint8Array(8);\
+            crypto.getRandomValues(part.subarray(2, 4));\
+            const id = crypto.randomUUID();\
+            let refused = 'taken'; try { crypto.getRandomValues(new Float32Array(2)); } catch (error) { refused = error.name; }\
+            let tooMany = 'taken'; try { crypto.getRandomValues(new Uint8Array(65537)); } catch (error) { tooMany = error.name; }\
+            document.getElementById('out').textContent = [new Set(eight).size > 20, eight.join() !== again.join(), same,\
+              wide.some((n) => n > 65535), part[0] + part[1] + part[4] + part[5] + part[6] + part[7],\
+              /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id), id !== crypto.randomUUID(),\
+              refused, tooMany, crypto instanceof Crypto, typeof crypto.subtle].join(' ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "true true true true 0 true true TypeMismatchError QuotaExceededError true undefined");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
     fn a_mutation_observer_is_told_what_changed() {
         let page = "<!doctype html><body><div id='box' class='a'><span id='word'>one</span></div><div id='other'></div>\
             <p id='sync'>-</p><p id='seen'>-</p><p id='after'>-</p><script>\

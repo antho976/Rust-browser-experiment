@@ -119,6 +119,17 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // wisp: being told what changed in the tree
     register_global_fn(context, "__blitz_reactions", 1, crate::dom::reactions::set_handler);
     register_global_fn(context, "__blitz_candidates", 1, crate::dom::reactions::candidates);
+    // wisp: `__blitz_random(n)`: that many bytes from the system's source of randomness, as
+    // an array of numbers. What `crypto.getRandomValues` and `crypto.randomUUID` are made of.
+    register_global_fn(context, "__blitz_random", 1, |_, args, context| {
+        let wanted = args.first().cloned().unwrap_or_default().to_length(context)?.min(65_536) as usize;
+        let mut bytes = vec![0u8; wanted];
+        getrandom::fill(&mut bytes).map_err(|error| {
+            boa_engine::JsNativeError::error().with_message(format!("no random bytes: {error}"))
+        })?;
+        let numbers = bytes.into_iter().map(JsValue::from);
+        Ok(boa_engine::object::builtins::JsArray::from_iter(numbers, context).into())
+    });
     // wisp: the prototype of the HTML element of a name, for `HTMLImageElement.prototype`
     register_global_fn(context, "__blitz_tag_proto", 1, |_, args, context| {
         let ctx = crate::dom::dom_ctx(context)?;

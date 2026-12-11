@@ -139,6 +139,7 @@
   members(Document.prototype, "page", "document", "cookie");
   members(Document.prototype, "dom", "document", "implementation");
   onDemand("dom", ["Audio"]);
+  onDemand("crypto", ["crypto", "Crypto"]);
   onDemand("range", ["Range"]);
   members(Document.prototype, "range", "document", "createRange");
   members(Element.prototype, "dom", "element", "insertAdjacentHTML insertAdjacentElement insertAdjacentText");

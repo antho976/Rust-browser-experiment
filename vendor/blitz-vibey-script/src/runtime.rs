@@ -46,11 +46,20 @@ impl Logger for LogCrateLogger {
         self.log(msg, state, context)
     }
 
+    // wisp: what a page says went wrong is printed when the embedder asked for errors with
+    // their stacks (Wisp: `WISP_JS_LOG`). A framework catches what its components throw and
+    // says so here and nowhere else.
     fn warn(&self, msg: String, state: &ConsoleState, context: &mut Context) -> JsResult<()> {
+        if crate::ERROR_STACKS.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("console.warn: {msg}");
+        }
         self.log(msg, state, context)
     }
 
     fn error(&self, msg: String, state: &ConsoleState, context: &mut Context) -> JsResult<()> {
+        if crate::ERROR_STACKS.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("console.error: {msg}");
+        }
         self.log(msg, state, context)
     }
 }
