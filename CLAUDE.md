@@ -18,6 +18,12 @@ bench/rest.py --browsers wisp             # a window at rest, in a hidden compos
 meant to cost something says so in its commit and raises that ceiling by hand; one that makes
 a page cheaper lowers them with `--lower`.
 
+For a before and an after, `bench/ab.py` runs two builds, or one build with two settings
+(`--b-env KEY=VALUE`), turn about on the corpus and prints the spread beside each median; add
+`--wisp-args="--loads 2"` for what a second page costs a running browser. Compare two builds
+by `anon_kib` (private memory), never by peak resident set: that one moves with where the
+binary's file sits (`docs/perf/MEMORY-2026-12-10.md`).
+
 `cargo test` drives the browser document (toolbar, tabs, navigation, scrolling, scripts, the
 corpus's script-built page) with no window: put new window behaviour there first. A gap in the
 script bindings that is short to fill in JavaScript goes in `crates/wisp/src/prelude.js`.
@@ -28,7 +34,8 @@ is for diagnosis only.
 
 Look at what it painted: `target/release/wisp --headless --screenshot out.png <page>` and read
 the PNG. A change that alters rendering says so; one that should not is checked by comparing
-screenshots byte for byte.
+screenshots byte for byte. Ask a page's scripts what they see with
+`--headless --eval '<js>' <page>`.
 
 ## Performance is the point
 
@@ -54,8 +61,11 @@ opens it on their own screen, or asks for it.
 
 Borrow engine parts; rewrite one only when a profile says it is the cost. A dependency that
 needs a fix is copied into `vendor/`, patched in through `[patch.crates-io]`, with the change
-marked `wisp:` in its source and the measurement in `docs/perf/`. The Blitz crates are pinned
-to one git revision (its JavaScript binding is not published): move them together.
+marked `wisp:` in its source, listed in `vendor/README.md`, and the measurement in
+`docs/perf/`. The Blitz crates are pinned to one git revision; two of them (`blitz-net`,
+`blitz-vibey-script`) are carried in `vendor/` as copies of that revision: move them all
+together. Those two are workspace members, so `cargo test` and clippy cover them, the
+bindings' own upstream tests included.
 
 ## Commits
 

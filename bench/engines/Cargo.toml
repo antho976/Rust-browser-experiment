@@ -1,0 +1,23 @@
+# The engine question, measured: the same scripts in Boa (the engine Wisp runs), QuickJS and
+# V8 with and without its JIT. A workspace of its own, so the browser's build and lock file do
+# not carry three engines. See run.py.
+[package]
+name = "engines"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The same Boa the browser's bindings are built on.
+boa_engine = { version = "0.22", git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["annex-b"] }
+rquickjs = "0.15"
+v8 = "158"
+mimalloc = { version = "0.1.48", default-features = false }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "thin"
+panic = "abort"

@@ -33,8 +33,11 @@ in-process profiler, and the first comparison. See `docs/perf/BASELINE-2026-12-1
 - [x] a ratchet: `bench/ratchet.py`, checked-in ceilings for CPU, peak memory and scroll frame
       cost per corpus page. It is run by hand on the machine the ceilings were taken on; CI
       would need a count that does not depend on the machine, and there is none yet.
-- [ ] find in page; a loading state the eye can follow
-- [ ] a disk cache (Blitz's network layer has one behind a feature; unmeasured)
+- [x] find in page (Ctrl+F): it searches the text the engine laid out and marks the match with
+      the engine's own selection, so the page's DOM is never touched
+- [x] a loading state the eye can follow: the tab says "Loading…", reload becomes stop (Esc)
+- [x] a disk cache: the window keeps what servers send in `~/.cache/wisp/http`; a headless load
+      keeps nothing unless told to (`docs/perf/CACHE-2026-12-10.md` for what it costs and saves)
 
 Done when Wikipedia, Hacker News and docs.rs are comfortable to read, and the budgets below
 hold.
@@ -44,19 +47,36 @@ A JavaScript engine and the bindings between it and the DOM: `document`, element
 timers, `fetch`, the event loop.
 
 - [x] scripts run (2026-12-10): Boa, through Blitz's bindings (`blitz-vibey-script`, about
-      12,000 lines that already exist; no other engine has them). A page with nothing that can
-      run a script never gets an engine. Inline and external scripts in document order, events,
-      timers, `fetch`. See `docs/perf/JS-2026-12-10.md` for what it costs.
+      10,400 lines that already exist, now carried in `vendor/`; no other engine has them). A
+      page with nothing that can run a script never gets an engine. Inline and external scripts
+      in document order, events, timers, `fetch`. See `docs/perf/JS-2026-12-10.md` for what it
+      costs.
 - [x] the corpus has a script-built page (`bench/pages/app.html`): fetch, state, `innerHTML`,
       clicks, typing, `#fragment` routing, a timer
-- [ ] `fetch` and `import` block the page while they wait (the binding's fetch is synchronous)
-- [ ] the engine question, measured: a JIT (V8) spends memory to save CPU, an interpreter
-      (QuickJS, Boa, V8 with `--jitless`) the reverse. Boa was chosen because the bindings
-      exist for it, not because it won a measurement. Moving the bindings to another engine is
-      a rewrite of those 12,000 lines.
-- [ ] scripts that arrive while the page is parsed (`document.write`, `async`, `defer` order)
+- [x] `fetch` does not hold the page: the request runs on the network threads and its promise
+      settles when the answer lands, also for a tab that was out of sight meanwhile. (`import`
+      of a module still waits: a module graph is loaded before any of it runs.)
+- [x] `defer`, `async` and module scripts run in their order, `nomodule` ones do not run, and
+      `document.currentScript` is set
+- [x] scripts can make and dispatch events (`new Event`, `CustomEvent`, `dispatchEvent`)
+- [x] Wikipedia, docs.rs, Hacker News and Lobsters load with no script error
+- [x] the engine question, measured (`docs/perf/ENGINES-2026-12-10.md`): Boa is 3.5 to 31
+      times slower than QuickJS and uses 1.8 to 7 times the memory on the same scripts; V8
+      without its JIT is faster again at near QuickJS's memory. Boa was chosen because the
+      bindings exist for it. Moving them is the first of the rewrite candidates below.
 
-Done when small script-driven pages and a simple single-page app work.
+Done when small script-driven pages and a simple single-page app work: they do.
+
+Left for phase 3, where the list of sites decides the order: `document.write`; a module
+`import` that does not wait; `location.href = ...` and the other ways a script navigates;
+`click()` and script-made events doing what the real ones do (following the link, ticking the
+box); custom elements that upgrade; a `MutationObserver` that reports; `document.cookie` and
+`localStorage` that reach the network's cookie jar and the disk (today both live in the page's
+memory and die with it); a text box's `placeholder`. `bench/probe/` lists the web APIs that are
+missing altogether (138 names today, `XMLHttpRequest`, `Intl`, `FormData`, `AbortController`,
+`crypto`, shadow DOM and `DOMParser` among them):
+
+    target/release/wisp --headless --eval "$(cat bench/probe/probe.js)" bench/probe/page.html
 
 ### 3. Platform breadth
 Forms, cookies, storage, history, custom elements, the observers, more CSS. This phase has no
@@ -85,16 +105,17 @@ Cold launch to first viewport painted, from `bench/measure.py`:
 
 | page | wall | CPU | peak memory (PSS) | today |
 |---|---|---|---|---|
-| hello | 40 ms | 35 ms | 35 MiB | 28 ms, 24 ms, 34 MiB |
-| article | 80 ms | 75 ms | 60 MiB | 58, 54, 64: memory over |
-| table | 160 ms | 160 ms | 100 MiB | 126, 121, 138: memory over |
-| cards | 100 ms | 100 ms | 75 MiB | 71, 69, 76: memory over |
+| hello | 40 ms | 35 ms | 35 MiB | 28 ms, 25 ms, 25 MiB |
+| article | 80 ms | 75 ms | 60 MiB | 58, 57, 38 |
+| table | 160 ms | 160 ms | 100 MiB | 145, 144, 113: memory over |
+| cards | 100 ms | 100 ms | 75 MiB | 79, 78, 55 |
 
 A window at rest: 0 wakeups per second, under 1 CPU ms per minute, and no more than 10 MiB
-above the page's headless peak (article: 73 MiB against 64, at the edge).
+above the page's headless peak (article: 48 MiB against 38, at the edge).
 
-Scrolling at 60 wheel events a second: no frame over 25 ms (held), and no more CPU than the
-lighter of Firefox and Chromium (article 123 ms/s against 78, cards 283 against 104: not held).
+Scrolling at 60 wheel events a second: no frame over 25 ms (one in 3,616 on the cards page
+came at 25.1), and no more CPU than the lighter of Firefox and Chromium (article 108 ms/s
+against 78, cards 192 against 104: not held).
 
 ## Rewrite candidates
 
@@ -107,32 +128,40 @@ the large ones.
   cost what the strip costs.
 - **Per-node memory.** About 10 KiB a table cell today. A compact store for style and layout
   results.
-- **The script bindings.** Every script call into the page crosses them; they also decide which
-  engine can be used.
+- **The script bindings, onto another engine.** First in line: 7,830 lines of Rust and 2,580
+  of JavaScript written against Boa, and Boa is several times slower and larger than QuickJS
+  or V8 without its JIT on every script measured (`docs/perf/ENGINES-2026-12-10.md`). Every
+  script call into the page crosses them, and what a crossing costs is unmeasured.
 - **The network layer.** A small HTTP client and cache built for few threads and little memory
   in place of the general-purpose one.
 - **Tab sleeping.** Freezing a hidden tab to disk. Nothing borrowed does it. (Today a hidden tab
   keeps its memory and stops its timers.)
 
-Not candidates: the CSS engine (Stylo is Firefox's) and a JavaScript engine.
+Not candidates: the CSS engine (Stylo is Firefox's) and a JavaScript engine of our own.
 
 ## Open leads
 
-Things the first readings showed and nobody has explained yet.
+Things the readings showed and nobody has explained or acted on yet.
 
-- The table page holds 122 MiB of anonymous memory for 12,000 cells, about 10 KiB a cell. No
-  heap profile has been taken.
-- The floor: 18.5 MiB anonymous, 30 MiB PSS for a page with three boxes. Candidates: the system
-  font list, ICU data, the user-agent stylesheets, the network runtime.
-- Creating a document costs about 13 ms before any HTML is parsed (14 of the tiny page's 17 ms).
-  Unprofiled; the system font list is the first suspect.
-- A page is parsed on the window's thread when its bytes arrive: tens of milliseconds during
-  which the window cannot react. Parsing on another thread is untried.
-- Every page builds its own font context (the 13 ms above, and its memory). Blitz lets documents
-  share one; untried.
-- While the wheel turns 60 times a second, the window draws 77 to 91 frames a second on a
-  60 Hz output. Whether those extra frames are a second paint of the same refresh or the
-  hidden test compositor asking for them is not known; on a real screen they would be waste.
+- The table page holds 97 MiB of private memory for 12,000 cells, about 8 KiB a cell. No heap
+  profile has been taken.
+- The floor: 9.7 MiB private for a page with three boxes. Candidates: the system font list,
+  ICU data, the user-agent stylesheets, the network runtime.
+- The first document of a process costs about 13 ms before any HTML is parsed: fontconfig
+  loading its configuration and listing the system's fonts. Later documents share the result
+  (`docs/perf/FONTS-2026-12-10.md`); the first still pays, and the window pays it for its
+  toolbar.
+- A page is parsed, styled and laid out on the window's thread when its bytes arrive, during
+  which the window cannot react: about 100 ms for the table. Parsing is the small part (1 to
+  10 ms on the corpus); style and layout are the rest. A document cannot be handed from one
+  thread to another as the engine stands, for two reasons the compiler names: the HTML parser
+  hook and Stylo's font-metrics hook are trait objects without `Send`.
+- Small memory pages cost the table 12 ms of page faults on a cold load
+  (`docs/perf/MEMORY-2026-12-10.md`). Having the allocator ask the kernel to populate what it
+  is about to hand out is untried.
+- Every scripted page has the engine read 106 KiB of the bindings' own JavaScript and Wisp's
+  19 KiB prelude: about 10 ms. Boa cannot snapshot a started engine.
+- The disk cache has no size limit and nothing evicts from it.
 - A scripted page with a repeating timer makes a headless load wait 250 ms (it runs timers
   that far ahead, then stops). Cold-load times of such pages include that wait.
 - The wheel does nothing until the pointer has moved inside the window: the shell tracks the
@@ -141,6 +170,8 @@ Things the first readings showed and nobody has explained yet.
   wakeup. Coalescing them is untried.
 - Blitz's `parallel-construct` (text layout on several threads) is off. It trades CPU time and
   threads for wall time; unmeasured.
-- The stripped binary is 17.7 MiB. Unexamined.
-- Firefox has no fair at-rest reading (`docs/perf/REST-2026-12-10.md`).
-- The fontique fix in `vendor/` belongs upstream (linebender/parley).
+- The stripped binary is 30.2 MiB (20.0 before the script engine). Unexamined.
+- Firefox has no fair at-rest reading (`docs/perf/REST-2026-12-10.md`); neither Firefox nor
+  Chromium has been run with huge pages off, which would say how much of their memory on this
+  machine is the same effect Wisp had.
+- Wisp's changes in `vendor/` (five crates, `vendor/README.md`) have not been offered upstream.
