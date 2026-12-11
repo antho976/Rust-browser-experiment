@@ -1,0 +1,30 @@
+{
+ "machine": "AMD Ryzen 7 9800X3D 8-Core Processor",
+ "pages": {
+  "hello": {
+   "cpu_ms": 17.92,
+   "peak_rss_mib": 40.48,
+   "scroll_frame_ms": 0.2
+  },
+  "article": {
+   "cpu_ms": 36.96,
+   "peak_rss_mib": 72.41,
+   "scroll_frame_ms": 1.18
+  },
+  "table": {
+   "cpu_ms": 117.6,
+   "peak_rss_mib": 148.01,
+   "scroll_frame_ms": 3.04
+  },
+  "cards": {
+   "cpu_ms": 59.36,
+   "peak_rss_mib": 85.18,
+   "scroll_frame_ms": 3.08
+  },
+  "app": {
+   "cpu_ms": 54.88,
+   "peak_rss_mib": 76.53,
+   "scroll_frame_ms": 0.81
+  }
+ }
+}

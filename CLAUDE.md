@@ -9,12 +9,22 @@ first: the phases, the rules of the experiment, the budgets and the open leads.
 cargo build --release
 cargo test
 cargo clippy --all-targets -- -D warnings
+bench/ratchet.py                          # CPU, memory and scroll-frame ceilings: about 30 s
 bench/measure.py --browsers wisp          # cold load of the corpus, Wisp only: about 10 s
 bench/rest.py --browsers wisp             # a window at rest, in a hidden compositor
 ```
 
-`cargo test` drives the browser document (toolbar, navigation, scrolling) with no window: put
-new window behaviour there first.
+`bench/ratchet.py` fails when a page costs more than `bench/ceilings.json`. A change that is
+meant to cost something says so in its commit and raises that ceiling by hand; one that makes
+a page cheaper lowers them with `--lower`.
+
+`cargo test` drives the browser document (toolbar, tabs, navigation, scrolling, scripts, the
+corpus's script-built page) with no window: put new window behaviour there first. A gap in the
+script bindings that is short to fill in JavaScript goes in `crates/wisp/src/prelude.js`.
+
+Three profiles: `release` is what is measured (a panic aborts); `contained` is `release` with
+panics unwinding, so the window can show a crashed tab, and is the one to browse with; `quick`
+is for diagnosis only.
 
 Look at what it painted: `target/release/wisp --headless --screenshot out.png <page>` and read
 the PNG. A change that alters rendering says so; one that should not is checked by comparing

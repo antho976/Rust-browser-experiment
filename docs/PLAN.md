@@ -26,22 +26,37 @@ in-process profiler, and the first comparison. See `docs/perf/BASELINE-2026-12-1
 - [x] a window: page view, wheel scrolling, links, back and forward, reload, a URL bar
       (2026-12-10; the toolbar is a page the engine renders, painting is on the CPU)
 - [x] at-rest readings: memory, CPU and wakeups with a window open (`bench/rest.py`)
-- [ ] frame times while scrolling
-- [ ] the window's gaps: keyboard scrolling, find in page, tabs, a loading state the eye can
-      follow, scrolling to `#fragment` on load, back to a scrolled position
-- [ ] text encodings other than UTF-8; a disk cache
-- [ ] a ratchet: checked-in ceilings for CPU ms and peak memory per corpus page, checked in CI
+- [x] what scrolling costs: `bench/rest.py --scroll` in the window against the other browsers,
+      `wisp --headless --scroll-frames` for one frame's cost (`docs/perf/SCROLL-2026-12-10.md`)
+- [x] tabs, keyboard scrolling, scrolling to `#fragment` on load, back to a scrolled position
+- [x] text encodings other than UTF-8
+- [x] a ratchet: `bench/ratchet.py`, checked-in ceilings for CPU, peak memory and scroll frame
+      cost per corpus page. It is run by hand on the machine the ceilings were taken on; CI
+      would need a count that does not depend on the machine, and there is none yet.
+- [ ] find in page; a loading state the eye can follow
+- [ ] a disk cache (Blitz's network layer has one behind a feature; unmeasured)
 
 Done when Wikipedia, Hacker News and docs.rs are comfortable to read, and the budgets below
 hold.
 
 ### 2. JavaScript and the core DOM
 A JavaScript engine and the bindings between it and the DOM: `document`, elements, events,
-timers, `fetch`, the event loop. The engine choice is the experiment's biggest trade: a JIT
-(V8) spends memory to save CPU, an interpreter (QuickJS, Boa, or V8 with `--jitless`) the
-reverse. Measure both before choosing. Blitz already has an unpublished Boa binding
-(`blitz-vibey-script`) to learn from. Done when small script-driven pages and a simple
-single-page app work.
+timers, `fetch`, the event loop.
+
+- [x] scripts run (2026-12-10): Boa, through Blitz's bindings (`blitz-vibey-script`, about
+      12,000 lines that already exist; no other engine has them). A page with nothing that can
+      run a script never gets an engine. Inline and external scripts in document order, events,
+      timers, `fetch`. See `docs/perf/JS-2026-12-10.md` for what it costs.
+- [x] the corpus has a script-built page (`bench/pages/app.html`): fetch, state, `innerHTML`,
+      clicks, typing, `#fragment` routing, a timer
+- [ ] `fetch` and `import` block the page while they wait (the binding's fetch is synchronous)
+- [ ] the engine question, measured: a JIT (V8) spends memory to save CPU, an interpreter
+      (QuickJS, Boa, V8 with `--jitless`) the reverse. Boa was chosen because the bindings
+      exist for it, not because it won a measurement. Moving the bindings to another engine is
+      a rewrite of those 12,000 lines.
+- [ ] scripts that arrive while the page is parsed (`document.write`, `async`, `defer` order)
+
+Done when small script-driven pages and a simple single-page app work.
 
 ### 3. Platform breadth
 Forms, cookies, storage, history, custom elements, the observers, more CSS. This phase has no
@@ -61,20 +76,45 @@ largest single saving on the real web), then bookmarks, history and downloads.
 Sandboxing and process isolation, each priced. Until this phase, do not sign in to an account
 that matters.
 
-## Budgets (phase 1, this machine, release build)
+## Budgets (this machine, release build)
+
+`bench/ceilings.json` holds what each corpus page costs today, and `bench/ratchet.py` fails
+when one costs more. The targets below are where those ceilings should end up.
 
 Cold launch to first viewport painted, from `bench/measure.py`:
 
-| page | wall | CPU | peak memory (PSS) |
-|---|---|---|---|
-| hello | 40 ms | 35 ms | 35 MiB |
-| article | 80 ms | 75 ms | 60 MiB |
-| table | 160 ms | 160 ms | 100 MiB (today 134: over budget, see leads) |
-| cards | 100 ms | 100 ms | 75 MiB |
+| page | wall | CPU | peak memory (PSS) | today |
+|---|---|---|---|---|
+| hello | 40 ms | 35 ms | 35 MiB | 28 ms, 24 ms, 34 MiB |
+| article | 80 ms | 75 ms | 60 MiB | 58, 54, 64: memory over |
+| table | 160 ms | 160 ms | 100 MiB | 126, 121, 138: memory over |
+| cards | 100 ms | 100 ms | 75 MiB | 71, 69, 76: memory over |
 
-A window at rest on a static page, from `bench/rest.py`: 0 wakeups per second, under
-1 CPU ms per minute, and no more than 10 MiB above the page's headless peak (article: 65 MiB
-today against 55, at the edge). A scroll-frame budget waits for a way to measure frames.
+A window at rest: 0 wakeups per second, under 1 CPU ms per minute, and no more than 10 MiB
+above the page's headless peak (article: 73 MiB against 64, at the edge).
+
+Scrolling at 60 wheel events a second: no frame over 25 ms (held), and no more CPU than the
+lighter of Firefox and Chromium (article 123 ms/s against 78, cards 283 against 104: not held).
+
+## Rewrite candidates
+
+Parts we could write ourselves for a measured gain, once everything is built. One at a time,
+each with a profile that says it is the cost. Small ones are done as they are found; these are
+the large ones.
+
+- **Scroll painting.** Every frame repaints the whole window. Scrolling by moving the pixels
+  already painted and painting only the strip that came into view would make a scroll frame
+  cost what the strip costs.
+- **Per-node memory.** About 10 KiB a table cell today. A compact store for style and layout
+  results.
+- **The script bindings.** Every script call into the page crosses them; they also decide which
+  engine can be used.
+- **The network layer.** A small HTTP client and cache built for few threads and little memory
+  in place of the general-purpose one.
+- **Tab sleeping.** Freezing a hidden tab to disk. Nothing borrowed does it. (Today a hidden tab
+  keeps its memory and stops its timers.)
+
+Not candidates: the CSS engine (Stylo is Firefox's) and a JavaScript engine.
 
 ## Open leads
 
@@ -90,6 +130,11 @@ Things the first readings showed and nobody has explained yet.
   which the window cannot react. Parsing on another thread is untried.
 - Every page builds its own font context (the 13 ms above, and its memory). Blitz lets documents
   share one; untried.
+- While the wheel turns 60 times a second, the window draws 77 to 91 frames a second on a
+  60 Hz output. Whether those extra frames are a second paint of the same refresh or the
+  hidden test compositor asking for them is not known; on a real screen they would be waste.
+- A scripted page with a repeating timer makes a headless load wait 250 ms (it runs timers
+  that far ahead, then stops). Cold-load times of such pages include that wait.
 - The wheel does nothing until the pointer has moved inside the window: the shell tracks the
   pointer from its first move, not from its entering. Upstream gap in `blitz-shell`.
 - A live Wikipedia article ran 12 style-and-layout passes while its resources arrived, one per
