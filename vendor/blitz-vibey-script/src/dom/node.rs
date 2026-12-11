@@ -207,7 +207,10 @@ fn owner_document(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
     let node_id = this_node_id(this)?;
     // wisp: what a `<template>` holds is of another document, where nothing is alive. The
     // script side makes that document the first time one is asked for.
-    if reactions::inert(&ctx, node_id) {
+    if let Some(root) = reactions::inert_root(&ctx, node_id) {
+        if let Some(document) = ctx.state.borrow().other_documents.get(&root) {
+            return Ok(document.clone().into());
+        }
         let other = context.global_object().get(boa_engine::js_string!("__blitz_inert_document"), context)?;
         if other.is_object() {
             return Ok(other);
@@ -699,13 +702,37 @@ fn add_event_listener(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let event_type = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let Some(callback) = args.get(1).and_then(|value| value.as_object()) else {
+    let Some(listener) = listener_of(args, context)? else {
         return Ok(JsValue::undefined());
     };
-    if !callback.is_callable() {
-        return Ok(JsValue::undefined());
+
+    let mut state = ctx.state.borrow_mut();
+    let listeners = state
+        .node_listeners
+        .entry(node_id)
+        .or_default()
+        .entry(event_type)
+        .or_default();
+
+    // Duplicate listeners (same callback + capture flag) are ignored
+    if !listeners
+        .iter()
+        .any(|l| JsObject::equals(&l.callback, &listener.callback) && l.capture == listener.capture)
+    {
+        listeners.push(listener);
     }
 
+    Ok(JsValue::undefined())
+}
+
+/// wisp: the listener that the arguments of `addEventListener(type, listener, options)`
+/// describe: a function, or an object whose `handleEvent` is looked up when an event comes
+/// (upstream took functions only, and a library that hands itself over as the listener, as
+/// Lit does, heard nothing). `None` for what is no object.
+pub(crate) fn listener_of(args: &[JsValue], context: &mut Context) -> JsResult<Option<Listener>> {
+    let Some(callback) = args.get(1).and_then(|value| value.as_object()) else {
+        return Ok(None);
+    };
     // Parse options (bool `capture` or `{ capture, once }`)
     let mut capture = false;
     let mut once = false;
@@ -722,28 +749,20 @@ fn add_event_listener(
         Some(options) => capture = options.to_boolean(),
         None => {}
     }
+    Ok(Some(Listener { callback, capture, once }))
+}
 
-    let mut state = ctx.state.borrow_mut();
-    let listeners = state
-        .node_listeners
-        .entry(node_id)
-        .or_default()
-        .entry(event_type)
-        .or_default();
-
-    // Duplicate listeners (same callback + capture flag) are ignored
-    if !listeners
-        .iter()
-        .any(|l| JsObject::equals(&l.callback, &callback) && l.capture == capture)
-    {
-        listeners.push(Listener {
-            callback,
-            capture,
-            once,
-        });
-    }
-
-    Ok(JsValue::undefined())
+/// wisp: the `capture` of the third argument of `removeEventListener`.
+pub(crate) fn capture_of(options: Option<&JsValue>, context: &mut Context) -> JsResult<bool> {
+    Ok(match options {
+        Some(options) if options.is_object() => options
+            .as_object()
+            .unwrap()
+            .get(boa_engine::js_string!("capture"), context)?
+            .to_boolean(),
+        Some(options) => options.to_boolean(),
+        None => false,
+    })
 }
 
 fn remove_event_listener(
@@ -758,15 +777,7 @@ fn remove_event_listener(
         return Ok(JsValue::undefined());
     };
 
-    let capture = match args.get(2) {
-        Some(options) if options.is_object() => options
-            .as_object()
-            .unwrap()
-            .get(boa_engine::js_string!("capture"), context)?
-            .to_boolean(),
-        Some(options) => options.to_boolean(),
-        None => false,
-    };
+    let capture = capture_of(args.get(2), context)?;
 
     let mut state = ctx.state.borrow_mut();
     if let Some(listeners) = state

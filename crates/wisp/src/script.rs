@@ -315,6 +315,7 @@ fn prelude_part(name: &str) -> Option<&'static str> {
         "dom" => include_str!("prelude/dom.js"),
         "crypto" => include_str!("prelude/crypto.js"),
         "intl" => include_str!("prelude/intl.js"),
+        "timing" => include_str!("prelude/timing.js"),
         "canvas" => include_str!("prelude/canvas.js"),
         "shadow" => include_str!("prelude/shadow.js"),
         "observers" => include_str!("prelude/observers.js"),

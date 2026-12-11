@@ -116,9 +116,15 @@ pub(crate) struct RuntimeState {
     /// wisp: the prototype of each HTML element met so far that has properties of its own,
     /// by its name; `None` for one that has none (`dom::tag_proto`)
     pub tag_protos: HashMap<String, Option<JsObject>>,
+    /// wisp: promises that were rejected with nobody to hear of it, until the jobs of the
+    /// moment are done (`runtime/rejections.rs`)
+    pub rejected: Vec<JsObject>,
     /// wisp: the fragments that are not of the page's document: what a `<template>` holds,
     /// and fragments made by the document those belong to (`dom/reactions.rs`, `inert`)
     pub inert_roots: std::collections::HashSet<NodeId>,
+    /// wisp: the document a script holds for such a root, when it is one a script was given
+    /// (`DOMParser`, `createHTMLDocument`): what `ownerDocument` answers under it
+    pub other_documents: HashMap<NodeId, JsObject>,
     /// wisp: the function each `on<event>` attribute met so far stands for, with the text it
     /// was made from; `None` for text that would not compile (`runtime/events.rs`)
     pub attribute_handlers: HashMap<(NodeId, String), (String, Option<JsObject>)>,

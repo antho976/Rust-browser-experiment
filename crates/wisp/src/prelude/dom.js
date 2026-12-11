@@ -44,25 +44,154 @@
     },
     normalize() {},
   };
-  // There is one document. What `createHTMLDocument` gives back is a stand-in that makes its
-  // nodes in the real one and keeps a small tree of its own, which is what a script that
-  // wants "somewhere else to parse into" uses it for.
-  const standIn = (title) => {
-    const html = document.createElement("html");
-    const head = html.appendChild(document.createElement("head"));
-    const body = html.appendChild(document.createElement("body"));
-    const made = {
-      documentElement: html, head, body, nodeType: 9, title: String(title ?? ""), defaultView: null,
-      implementation: null,
-      querySelector: (selector) => html.querySelector(selector),
-      querySelectorAll: (selector) => html.querySelectorAll(selector),
-      getElementById: (id) => html.querySelector("#" + CSS.escape(String(id))),
-    };
-    for (const name of ["createElement", "createElementNS", "createTextNode", "createComment", "createDocumentFragment", "importNode", "adoptNode"]) {
-      made[name] = (...args) => document[name](...args);
+  // There is one document that is drawn and whose scripts run. Any other a script can get
+  // hold of is one of these: what `createHTMLDocument` and `DOMParser` give back, and the
+  // one that what a `<template>` holds belongs to. It makes its nodes where the real one
+  // does, but nothing in it is alive: an element it makes or holds is no custom element
+  // and no script of it runs, until a script moves it into the page (Polymer makes its
+  // `<dom-if>` and its fragments in the template's, and counts on them staying as they
+  // were written; Turbo reads the next page into one and moves its body over). Its tree is
+  // the `<html>` element it was given, if it was given one.
+  const make = __blitz_inert;
+  const roots = new WeakMap(); // such a document -> its <html>, or whatever its root is
+  const under = (doc, name) => {
+    const root = roots.get(doc);
+    return root ? [...root.children].find((child) => child.localName === name) ?? null : null;
+  };
+  const other = Object.create(Document.prototype, Object.getOwnPropertyDescriptors({
+    get nodeType() { return 9; },
+    get nodeName() { return "#document"; },
+    get defaultView() { return null; },
+    get ownerDocument() { return null; },
+    get parentNode() { return null; },
+    get parentElement() { return null; },
+    get isConnected() { return true; },
+    get readyState() { return "complete"; },
+    get contentType() { return "text/html"; },
+    get URL() { return "about:blank"; },
+    get documentURI() { return "about:blank"; },
+    get baseURI() { return document.baseURI; },
+    get documentElement() { return roots.get(this) ?? null; },
+    get head() { return under(this, "head"); },
+    get body() { return under(this, "body"); },
+    get title() { return roots.get(this)?.querySelector("title")?.textContent.trim() ?? ""; },
+    set title(value) {
+      let title = roots.get(this)?.querySelector("title");
+      if (!title && this.head) title = this.head.appendChild(make("element", null, "title"));
+      if (title) title.textContent = String(value);
+    },
+    get firstChild() { return roots.get(this) ?? null; },
+    get lastChild() { return roots.get(this) ?? null; },
+    get firstElementChild() { return roots.get(this) ?? null; },
+    get childElementCount() { return roots.has(this) ? 1 : 0; },
+    get childNodes() { return roots.has(this) ? [roots.get(this)] : []; },
+    get children() { return roots.has(this) ? [roots.get(this)] : []; },
+    get implementation() { return whole.implementation; },
+    get scripts() { return this.querySelectorAll("script"); },
+    get forms() { return this.querySelectorAll("form"); },
+    get images() { return this.querySelectorAll("img"); },
+    get links() { return this.querySelectorAll("a[href], area[href]"); },
+    createElement(name) { return make("element", null, String(name)); },
+    createElementNS(namespace, name) { return make("element", namespace ?? "", String(name)); },
+    createDocumentFragment() { return make("fragment"); },
+    createTextNode(text) { return document.createTextNode(text); },
+    createComment(text) { return document.createComment(text); },
+    importNode(node, deep = false) { return make("clone", node, deep); },
+    adoptNode(node) { node.parentNode?.removeChild(node); return node; },
+    appendChild(node) {
+      if (roots.has(this)) throw new DOMException("A document holds one element.", "HierarchyRequestError");
+      node.parentNode?.removeChild(node);
+      roots.set(this, node);
+      make("root", node, this);
+      return node;
+    },
+    append(node) { this.appendChild(node); },
+    removeChild(node) {
+      if (roots.get(this) !== node) throw new DOMException("The node is not a child of this document.", "NotFoundError");
+      roots.delete(this);
+      make("unroot", node);
+      return node;
+    },
+    cloneNode(deep = false) {
+      const root = roots.get(this);
+      return documentOf(deep && root ? make("clone", root, true) : undefined);
+    },
+    contains(node) { return node === this || (roots.get(this)?.contains(node) ?? false); },
+    querySelector(selector) {
+      const root = roots.get(this);
+      if (!root) return null;
+      return root.matches(selector) ? root : root.querySelector(selector);
+    },
+    querySelectorAll(selector) {
+      const root = roots.get(this);
+      if (!root) return [];
+      return [...(root.matches(selector) ? [root] : []), ...root.querySelectorAll(selector)];
+    },
+    getElementById(id) { return this.querySelector("#" + CSS.escape(String(id))); },
+    getElementsByTagName(name) { return this.querySelectorAll(String(name)); },
+    getElementsByClassName(names) { return this.querySelectorAll(String(names).trim().split(/\s+/).map((name) => "." + CSS.escape(name)).join("")); },
+    getElementsByName(name) { return this.querySelectorAll('[name="' + CSS.escape(String(name)) + '"]'); },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  }));
+  const documentOf = (root) => {
+    const made = Object.create(other);
+    if (root) {
+      roots.set(made, root);
+      make("root", root, made);
     }
     return made;
   };
+  const inert = documentOf();
+  const emptyPage = (title) => {
+    const html = make("element", null, "html");
+    const head = html.appendChild(make("element", null, "head"));
+    html.appendChild(make("element", null, "body"));
+    if (title !== undefined) head.appendChild(make("element", null, "title")).textContent = String(title);
+    return documentOf(html);
+  };
+  // `DOMParser`: markup read into a document of that kind. Read as a whole page (`<html>`,
+  // `<head>` and `<body>` are there whether the text had them or not), with the attributes
+  // of its `<html>` tag, which the parser drops, put back. **XML is read by the HTML
+  // parser**: there is no XML parser yet, so names lose their case and an empty element
+  // must be closed the long way.
+  class DOMParser {
+    parseFromString(text, type) {
+      text = String(text);
+      if (type === "text/html") {
+        const html = make("element", null, "html");
+        html.innerHTML = text;
+        const tag = /<html(\s[^>]*)>/i.exec(text);
+        if (tag) {
+          const holder = make("element", null, "div");
+          holder.innerHTML = "<div" + tag[1] + "></div>";
+          for (const attribute of holder.firstChild?.attributes ?? []) html.setAttribute(attribute.name, attribute.value);
+        }
+        return documentOf(html);
+      }
+      if (!["text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml"].includes(type)) {
+        throw new TypeError("DOMParser.parseFromString: '" + type + "' is not a kind of document it reads");
+      }
+      const holder = make("element", null, "div");
+      holder.innerHTML = text.replace(/^\s*<\?xml[^>]*\?>/, "").replace(/<!DOCTYPE[^>]*>/i, "");
+      const root = holder.firstElementChild;
+      if (root) holder.removeChild(root);
+      return documentOf(root ?? undefined);
+    }
+  }
+  const escaped = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  class XMLSerializer {
+    serializeToString(node) {
+      switch (node.nodeType) {
+        case 1: return node.outerHTML;
+        case 3: return escaped(node.data);
+        case 8: return "<!--" + node.data + "-->";
+        case 9: return node.documentElement ? node.documentElement.outerHTML : "";
+        default: return [...node.childNodes].map((child) => this.serializeToString(child)).join("");
+      }
+    }
+  }
   // `document.all`: every element, in an object that says it is `undefined` (the engine's
   // own oddity for exactly this). One object for the page, so it compares equal to itself.
   let all = null;
@@ -74,39 +203,9 @@
     get [Symbol.toStringTag]() { return "HTMLAllCollection"; },
   };
   const whole = {
-    get implementation() { return { hasFeature: () => true, createHTMLDocument: standIn }; },
+    get implementation() { return { hasFeature: () => true, createHTMLDocument: emptyPage }; },
     get all() { return all ??= __blitz_html_dda(everything); },
   };
-  // The document that what a `<template>` holds belongs to. Nothing in it is alive: an
-  // element it makes is no custom element, and no script of it runs. It has no tree of its
-  // own; a page asks it only to make things (Polymer makes its `<dom-if>` and its fragments
-  // here, and counts on them staying as they were written).
-  const make = __blitz_inert;
-  const inert = Object.create(Document.prototype, Object.getOwnPropertyDescriptors({
-    get nodeType() { return 9; },
-    get nodeName() { return "#document"; },
-    get defaultView() { return null; },
-    get ownerDocument() { return null; },
-    get parentNode() { return null; },
-    get isConnected() { return false; },
-    get documentElement() { return null; },
-    get head() { return null; },
-    get body() { return null; },
-    get firstChild() { return null; },
-    get childNodes() { return []; },
-    get implementation() { return whole.implementation; },
-    createElement(name) { return make("element", null, String(name)); },
-    createElementNS(namespace, name) { return make("element", namespace ?? "", String(name)); },
-    createDocumentFragment() { return make("fragment"); },
-    createTextNode(text) { return document.createTextNode(text); },
-    createComment(text) { return document.createComment(text); },
-    importNode(node, deep = false) { return make("clone", node, deep); },
-    adoptNode(node) { node.parentNode?.removeChild(node); return node; },
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-    getElementById() { return null; },
-    contains() { return false; },
-  }));
   // `new Audio()` is an `<audio>` that is not in the page. Nothing plays yet: it can be asked
   // to, and says it cannot.
   const Audio = function Audio(src) {
@@ -121,6 +220,8 @@
   return {
     Audio,
     __blitz_inert_document: inert,
+    DOMParser,
+    XMLSerializer,
     element: Object.getOwnPropertyDescriptors(element),
     node: Object.getOwnPropertyDescriptors(node),
     document: Object.getOwnPropertyDescriptors(whole),

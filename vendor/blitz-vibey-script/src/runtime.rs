@@ -26,6 +26,7 @@ mod events;
 mod fetch;
 // wisp: script elements a script adds to the page
 pub(crate) mod images;
+mod rejections;
 pub(crate) mod inserted;
 mod modules;
 mod timers;
@@ -93,6 +94,7 @@ impl ScriptRuntime {
         let mut context = Context::builder()
             .module_loader(module_loader.clone())
             .clock(Rc::new(crate::clock::BoaClockAdapter::new(clock)))
+            .host_hooks(Rc::new(rejections::Hooks))
             .build()
             .expect("failed to build JS context");
         context.insert_data(ctx.clone());
@@ -156,6 +158,13 @@ impl ScriptRuntime {
 
     /// Run pending promise jobs (microtasks)
     pub fn run_jobs(&mut self, description: &str) {
+        self.run_jobs_without_rejections(description);
+        // wisp: what was rejected meanwhile and is still unheard
+        self.report_rejections();
+    }
+
+    /// wisp: the jobs alone, for a caller that hears of a promise of its own first.
+    pub(crate) fn run_jobs_without_rejections(&mut self, description: &str) {
         if let Err(error) = self.context.run_jobs() {
             report_js_error(&self.ctx, &mut self.context, description, &error);
         }

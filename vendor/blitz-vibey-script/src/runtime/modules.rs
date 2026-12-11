@@ -259,7 +259,11 @@ impl ScriptRuntime {
         }
 
         let promise = module.load_link_evaluate(&mut self.context);
-        self.run_jobs(&description);
+        // wisp: this promise is heard here, below: it is not one nobody handled.
+        self.run_jobs_without_rejections(&description);
+        let heard: boa_engine::JsObject = promise.clone().into();
+        self.ctx.state.borrow_mut().rejected.retain(|other| !boa_engine::JsObject::equals(other, &heard));
+        self.report_rejections();
         if let PromiseState::Rejected(reason) = promise.state() {
             report_js_error(
                 &self.ctx,

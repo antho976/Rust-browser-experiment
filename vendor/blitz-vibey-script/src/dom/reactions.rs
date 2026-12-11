@@ -67,20 +67,28 @@ pub(crate) fn connected(doc: &BaseDocument, mut id: NodeId) -> bool {
 /// `<template>` holds, or under a fragment the document of such trees made. An element
 /// there is not alive: it is no custom element until it is brought into the page's own
 /// document, and what is cloned from it there is not either.
-pub(crate) fn inert(ctx: &DomCtx, mut id: NodeId) -> bool {
+pub(crate) fn inert(ctx: &DomCtx, id: NodeId) -> bool {
+    inert_root(ctx, id).is_some()
+}
+
+/// The root of the tree `id` is in, when that tree is not of the page's document.
+pub(crate) fn inert_root(ctx: &DomCtx, mut id: NodeId) -> Option<NodeId> {
     let state = ctx.state.borrow();
     if state.inert_roots.is_empty() {
-        return false;
+        return None;
     }
     let doc = ctx.doc.borrow();
     while let Some(parent) = doc.get_node(id).and_then(|node| node.parent) {
         id = parent;
     }
-    state.inert_roots.contains(&id)
+    state.inert_roots.contains(&id).then_some(id)
 }
 
 /// `__blitz_inert(what, ...)`: what the document of such trees makes, none of it alive.
-/// `"element", namespace or null, name`; `"fragment"`; `"clone", node, deep`.
+/// `"element", namespace or null, name`; `"fragment"`; `"clone", node, deep`. And two that
+/// make nothing: `"root", node, document` says that `node` is the root of that document's
+/// tree (so that `ownerDocument` under it answers the document), `"unroot", node` that it
+/// no longer is.
 pub(crate) fn make_inert(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let what = args.first().cloned().unwrap_or_default().to_string(context)?.to_std_string_escaped();
@@ -99,6 +107,21 @@ pub(crate) fn make_inert(_: &JsValue, args: &[JsValue], context: &mut Context) -
                 None => super::qual_name(&name.to_ascii_lowercase()),
             };
             ctx.doc.borrow_mut().mutate().create_element(name, Vec::new())
+        }
+        "root" | "unroot" => {
+            let Some(node) = args.get(1).and_then(node_id_of_value) else { return Ok(JsValue::undefined()) };
+            let mut state = ctx.state.borrow_mut();
+            match args.get(2).and_then(JsValue::as_object).filter(|_| what == "root") {
+                Some(document) => {
+                    state.inert_roots.insert(node);
+                    state.other_documents.insert(node, document);
+                }
+                None => {
+                    state.inert_roots.remove(&node);
+                    state.other_documents.remove(&node);
+                }
+            }
+            return Ok(JsValue::undefined());
         }
         "clone" => {
             let Some(node) = args.get(1).and_then(node_id_of_value) else { return Ok(JsValue::null()) };

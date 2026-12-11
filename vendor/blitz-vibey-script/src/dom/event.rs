@@ -24,6 +24,12 @@ pub(crate) struct EventRef {
     pub stopped: Cell<bool>,
     #[unsafe_ignore_trace]
     pub stopped_immediate: Cell<bool>,
+    /// wisp: the nodes the event passes while it is on its way, the target first
+    #[unsafe_ignore_trace]
+    pub path: std::cell::RefCell<Vec<blitz_dom::NodeId>>,
+    /// wisp: and whether the window is at the end of them
+    #[unsafe_ignore_trace]
+    pub through_window: Cell<bool>,
 }
 
 pub(crate) fn init_event_proto(proto: &JsObject, context: &mut Context) {
@@ -48,6 +54,25 @@ pub(crate) fn init_event_proto(proto: &JsObject, context: &mut Context) {
     // key/mouse event into React throws "not a callable function". Reads back
     // the event's own `ctrlKey`/`shiftKey`/`altKey`/`metaKey` fields.
     define_method(proto, "getModifierState", 1, get_modifier_state, context);
+    define_method(proto, "composedPath", 0, composed_path, context);
+}
+
+/// wisp: `event.composedPath()`: what the event passes on its way, the target first and the
+/// window last; empty once it has arrived. Libraries find the element that was clicked in
+/// it rather than in `target`.
+fn composed_path(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = super::dom_ctx(context)?;
+    let Some((path, through_window)) = event_ref(this, |event| (event.path.borrow().clone(), event.through_window.get())) else {
+        return Ok(boa_engine::object::builtins::JsArray::new(context)?.into());
+    };
+    let mut passed: Vec<JsValue> = Vec::with_capacity(path.len() + 1);
+    for node in &path {
+        passed.push(super::node_wrapper(&ctx, *node, context).into());
+    }
+    if through_window && !path.is_empty() {
+        passed.push(context.global_object().into());
+    }
+    Ok(boa_engine::object::builtins::JsArray::from_iter(passed, context).into())
 }
 
 fn get_modifier_state(
@@ -134,7 +159,7 @@ pub(crate) fn create_event_at(
     define_value(&event, "cancelable", JsValue::from(cancelable), context);
     define_value(&event, "composed", JsValue::from(false), context);
     define_value(&event, "isTrusted", JsValue::from(true), context);
-    define_value(&event, "eventPhase", JsValue::from(2), context);
+    define_value(&event, "eventPhase", JsValue::from(0), context);
     let elapsed = timestamp - ctx.doc.borrow().time_origin();
     define_value(
         &event,

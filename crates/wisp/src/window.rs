@@ -2951,6 +2951,170 @@ mod tests {
         );
     }
 
+    /// An event went from its target up, once: a listener that asked to hear it on the way
+    /// down heard it on the way up, after the target, and never heard one that does not
+    /// bubble; the window heard events of trees outside the page, and kept neither
+    /// `capture` nor `once`; an object with a `handleEvent` heard nothing. What is expected
+    /// here is what Chromium writes for the same page.
+    #[test]
+    fn an_event_goes_down_to_its_target_and_up_again() {
+        let page = "<!doctype html><body><p id='out'>-</p><div id='outer'><a id='link' href='#x'><span id='inner'>x</span></a></div><script>\
+            const said = [];\
+            const outer = document.getElementById('outer'), link = document.getElementById('link'), inner = document.getElementById('inner');\
+            const where = (e) => e.currentTarget === window ? 'w' : e.currentTarget === document ? 'd' : e.currentTarget.id;\
+            const note = (who) => (e) => said.push(who + ':' + e.eventPhase + where(e));\
+            window.addEventListener('click', note('win-down'), true);\
+            window.addEventListener('click', note('win-up'), false);\
+            document.addEventListener('click', note('doc-down'), { capture: true });\
+            document.addEventListener('click', note('doc-up'));\
+            outer.addEventListener('click', note('outer-down'), true);\
+            outer.addEventListener('click', note('outer-up'));\
+            inner.addEventListener('click', note('inner-up'));\
+            inner.addEventListener('click', note('inner-down'), true);\
+            inner.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));\
+            said.push('|');\
+            document.addEventListener('focus', note('focus-down'), true);\
+            link.addEventListener('focus', note('focus-at'));\
+            link.dispatchEvent(new Event('focus'));\
+            said.push('|');\
+            const stop = (e) => { e.stopPropagation(); said.push('stopped'); };\
+            window.addEventListener('click', stop, true);\
+            inner.dispatchEvent(new MouseEvent('click', { bubbles: true }));\
+            window.removeEventListener('click', stop, true);\
+            said.push('|');\
+            const object = { handleEvent(e) { said.push('object ' + (this === object) + ' ' + e.type); } };\
+            inner.addEventListener('ping', object);\
+            window.addEventListener('ping', () => said.push('once'), { once: true });\
+            const late = () => said.push('late');\
+            outer.addEventListener('ping', () => { document.removeEventListener('ping', late); said.push('removes'); });\
+            document.addEventListener('ping', late);\
+            document.addEventListener('ping', (e) => said.push(e.composedPath().map((n) => n === window ? 'window' : n.nodeName).join('>')));\
+            const ping = new Event('ping', { bubbles: true });\
+            inner.dispatchEvent(ping);\
+            inner.dispatchEvent(new Event('ping', { bubbles: true }));\
+            said.push('after ' + ping.composedPath().length + ' ' + ping.eventPhase + ' ' + ping.currentTarget);\
+            const loose = document.createElement('div');\
+            const child = loose.appendChild(document.createElement('i'));\
+            window.addEventListener('pong', () => said.push('the window heard a tree outside the page'));\
+            loose.addEventListener('pong', (e) => said.push('loose ' + e.eventPhase + ' ' + e.composedPath().length), true);\
+            child.dispatchEvent(new Event('pong', { bubbles: true }));\
+            window.onkeydown = (e) => said.push('window.onkeydown ' + e.eventPhase);\
+            inner.dispatchEvent(new Event('keydown', { bubbles: true }));\
+            document.getElementById('out').textContent = said.join(' ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "win-down:1w doc-down:1d outer-down:1outer inner-down:2inner inner-up:2inner outer-up:3outer doc-up:3d win-up:3w \
+             | focus-down:1d focus-at:2link \
+             | win-down:1w stopped \
+             | object true ping removes SPAN>A>DIV>BODY>HTML>#document>window once object true ping removes SPAN>A>DIV>BODY>HTML>#document>window \
+             after 0 0 null loose 1 2 window.onkeydown 3",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    /// A promise rejected with nobody to hear of it was dropped in silence: an `async`
+    /// function that threw just stopped, and nothing said why a page went quiet.
+    #[test]
+    fn a_promise_nobody_handles_is_told_of() {
+        let page = "<!doctype html><body><p id='out'>-</p><script>\
+            const said = [];\
+            window.addEventListener('unhandledrejection', (event) => {\
+                said.push(event.type + ' ' + (event.reason && event.reason.message) + ' ' + (event.promise instanceof Promise));\
+                if (event.reason.message === 'kept quiet') event.preventDefault();\
+            });\
+            (async () => { null.missing; })();\
+            Promise.reject(new Error('kept quiet'));\
+            Promise.reject(new Error('heard in time')).catch(() => said.push('caught'));\
+            const late = Promise.reject(new Error('heard later'));\
+            setTimeout(() => {\
+                late.catch(() => {});\
+                document.getElementById('out').textContent = said.join(', ');\
+            }, 20);\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "caught, unhandledrejection cannot convert 'null' or 'undefined' to object true, \
+             unhandledrejection kept quiet true, unhandledrejection heard later true",
+        );
+        // The one a listener took for its own is not an error of the page; the other two are.
+        assert_eq!(active(&browser).js_errors, 2);
+    }
+
+    /// There was no `DOMParser`, and a document a script was given was a bare object: an
+    /// element of it said it belonged to the page. GitHub moves from one page to the next
+    /// by reading the next into such a document and importing the part it wants, which it
+    /// does only when `ownerDocument` says the part is from elsewhere.
+    #[test]
+    fn markup_is_read_into_a_document_of_its_own() {
+        let page = "<!doctype html><body><p id='out'>-</p><script>\
+            let made = 0;\
+            customElements.define('x-frame', class extends HTMLElement { constructor() { super(); made++; } });\
+            const text = '<!DOCTYPE html><html lang=\"en\" class=\"a b\"><head><title> Next </title><link rel=\"stylesheet\" href=\"a.css\"></head>' +\
+                '<body id=\"top\"><x-frame id=\"frame\"><b>in</b></x-frame><script>window.ran = 1<\\/script></body></html>';\
+            const next = new DOMParser().parseFromString(text, 'text/html');\
+            const frame = next.querySelector('x-frame#frame');\
+            const said = [\
+                next instanceof Document && next !== document, next.documentElement.lang, next.documentElement.className, next.title,\
+                next.head.children.length, next.body.id, frame.ownerDocument === next, made, window.ran,\
+            ];\
+            const copy = frame.ownerDocument !== document ? document.importNode(frame, true) : frame;\
+            said.push(copy instanceof customElements.get('x-frame'), made, copy.ownerDocument === document, copy.firstChild.textContent);\
+            const body = document.adoptNode(next.body);\
+            said.push(body.ownerDocument === document, next.body);\
+            const empty = document.implementation.createHTMLDocument('blank');\
+            empty.body.appendChild(empty.createElement('x-frame'));\
+            said.push(empty.title, empty.documentElement.outerHTML, made);\
+            const feed = new DOMParser().parseFromString('<feed><entry id=\"1\">a</entry></feed>', 'application/xml');\
+            said.push(feed.querySelector('entry').id, new XMLSerializer().serializeToString(feed));\
+            document.getElementById('out').textContent = said.join(' | ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "true | en | a b | Next | 2 | top | true | 0 |  | true | 1 | true | in | true |  | \
+             blank | <html><head><title>blank</title></head><body><x-frame></x-frame></body></html> | 1 | \
+             1 | <feed><entry id=\"1\">a</entry></feed>",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    /// `performance.mark` and `measure` took what they were given and kept nothing.
+    #[test]
+    fn marks_and_measures_are_kept() {
+        let page = "<!doctype html><body><p id='out'>-</p><script>\
+            const first = performance.mark('first');\
+            performance.mark('second', { startTime: first.startTime + 5, detail: { why: 'test' } });\
+            const span = performance.measure('span', 'first', 'second');\
+            performance.measure('given', { start: 'first', duration: 3 });\
+            let refused = '';\
+            try { performance.measure('nothing', 'no such mark'); } catch (error) { refused = error.name; }\
+            const said = [\
+                first instanceof PerformanceMark && first instanceof PerformanceEntry, first.entryType, span.duration,\
+                performance.getEntriesByName('span')[0] === span, performance.getEntriesByType('mark').length,\
+                performance.getEntries().map((entry) => entry.name).join(' '),\
+                performance.getEntriesByName('given')[0].duration, performance.getEntriesByName('second')[0].detail.why, refused,\
+            ];\
+            performance.clearMarks('first');\
+            performance.clearMeasures();\
+            performance.clearResourceTimings();\
+            said.push(performance.getEntries().map((entry) => entry.name).join(' '));\
+            document.getElementById('out').textContent = said.join(' | ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "true | mark | 5 | true | 2 | first span given second | 3 | test | SyntaxError | second");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     /// A handler written in the markup ran only for `<body onload>`.
     #[test]
     fn a_handler_written_in_the_markup_runs() {

@@ -96,8 +96,11 @@ engine's scopes got an index, `docs/perf/SCOPES-2026-12-11.md`) and 480 MiB. **G
 repository page loads**, with no script errors, at 2.4 s and 215 MiB. **YouTube's search
 results render** with their thumbnails (19 s, 760 MiB), and **its watch page renders**
 without playing, comments included (21.7 s, 770 MiB), which is where this phase was to
-end. Next: what a list item costs on those pages (CPU and memory), a canvas that draws,
-then drawing shadow trees.
+end. **GitHub's issue list, pull requests and file views load, and a click on a tab goes
+there by the page's own navigation**, which took events that go down before they go up,
+`DOMParser` with documents of their own, and marks that are kept; a promise nobody handles
+is now reported. Next: what a list item costs on those pages (CPU and memory), a canvas
+that draws, then drawing shadow trees.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -236,6 +239,11 @@ Things the readings showed and nobody has explained or acted on yet.
   binary without `WISP_PROFILE` does not.
 - Shadow trees are not drawn (`docs/perf/SITES-2026-12-11.md`, fourth round).
 - There is no `crypto.subtle`.
+- XML given to `DOMParser` is read by the HTML parser: names lose their case.
+- A document a script was given (`DOMParser`, `createHTMLDocument`) takes no listeners and
+  has no `doctype`; a node moved out of one by `appendChild` rather than `adoptNode` or
+  `importNode` is alive only if it is no custom element.
+- GitHub has been driven by script-made clicks only, never by a pointer in a window.
 - GitHub's repository page waits out the 20 s limit of a load for something that never
   arrives.
 - Firefox has no fair at-rest reading (`docs/perf/REST-2026-12-10.md`); neither Firefox nor

@@ -138,7 +138,8 @@
     "ClipboardEvent StorageEvent ToggleEvent").split(" "));
   members(Document.prototype, "page", "document", "cookie");
   members(Document.prototype, "dom", "document", "implementation all");
-  onDemand("dom", ["Audio", "__blitz_inert_document"]);
+  onDemand("dom", ["Audio", "__blitz_inert_document", "DOMParser", "XMLSerializer"]);
+  onDemand("timing", ["PerformanceEntry", "PerformanceMark", "PerformanceMeasure"]);
   onDemand("crypto", ["crypto", "Crypto"]);
   onDemand("canvas", ["__blitz_canvas", "CanvasRenderingContext2D", "CanvasGradient", "CanvasPattern", "ImageData", "Path2D"]);
   // The engine's `Intl` is mended the first time a page names it (the "intl" part). A number
@@ -245,8 +246,12 @@
       timing: new Proxy({}, { get: (target, key) => (typeof key === "string" && key !== "toJSON" ? Math.round(started) : undefined) }),
       navigation: { type: 0, redirectCount: 0 },
       now: () => __blitz_now(),
-      mark() {}, measure() {}, clearMarks() {}, clearMeasures() {},
-      getEntries: () => [], getEntriesByType: () => [], getEntriesByName: () => [],
+      // Marks and measures are kept by the "timing" part, compiled when first asked.
+      mark: (...given) => part("timing").mark(...given), measure: (...given) => part("timing").measure(...given),
+      clearMarks: (name) => part("timing").clearMarks(name), clearMeasures: (name) => part("timing").clearMeasures(name),
+      getEntries: () => part("timing").getEntries(), getEntriesByType: (type) => part("timing").getEntriesByType(type),
+      getEntriesByName: (name, type) => part("timing").getEntriesByName(name, type),
+      clearResourceTimings() {}, setResourceTimingBufferSize() {},
       toJSON() { return { timeOrigin: started }; },
     },
     get origin() { return String(location.origin); },
