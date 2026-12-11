@@ -37,6 +37,8 @@ taffy = { path = "vendor/taffy" }
 boa_ast = { path = "vendor/boa_ast" }
 # And its garbage collector, for when it collects (docs/perf/GC-2026-12-11.md).
 boa_gc = { path = "vendor/boa_gc" }
+# And its main crate (docs/perf/GC-2026-12-11.md). Not a member: its own tests are not run here.
+boa_engine = { path = "vendor/boa_engine" }
 
 # The build to browse with: a page that makes the borrowed engine panic is shown as crashed
 # (`window.rs`) instead of taking every tab with it. Slower than `release` where noted above.

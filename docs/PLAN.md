@@ -224,8 +224,6 @@ Things the readings showed and nobody has explained or acted on yet.
   threads for wall time; unmeasured.
 - The stripped binary is 44.9 MiB: 20.0 before the script engine, 30.5 with it, and 14.4
   more for `Intl`'s data in every locale. A smaller set of locales has not been tried.
-- YouTube's check of the browser now and then reaches the engine's limit on the values
-  calls hold, thirteen calls deep (`docs/perf/SITES-2026-12-11.md`, eighth round).
 - A canvas takes every drawing call and draws nothing; no WebGL
   (`docs/perf/SITES-2026-12-11.md`, seventh round).
 - `Intl`: no `RelativeTimeFormat`, no currencies or units (the engine refuses them), no
@@ -237,8 +235,10 @@ Things the readings showed and nobody has explained or acted on yet.
   790 MiB. Of the watch page's load 28% is the script engine's garbage collector, which
   collects whenever its heap has grown by 43%. Letting it double instead saves 13% of the
   CPU and costs 11% more memory, which does not come back (`WISP_GC_PERCENT`; the default
-  is the engine's; `docs/perf/GC-2026-12-11.md`). What would make a collection cheaper is
-  in the engine's main crate, 154,000 lines that are not carried.
+  is the engine's; `docs/perf/GC-2026-12-11.md`). Every call allocates its scope on that
+  heap, which is what keeps a page that only runs collecting.
+- The engine's main crate is carried (`vendor/boa_engine`, 154,000 lines) and none of its
+  own tests run here: a change to it is checked by Wisp's tests alone.
 - A script's question about a box when nothing has changed still walks the tree in Blitz
   (0.07 ms on 10,000 boxes), and one after a change rounds every box (0.7 ms).
 - Shadow trees are not drawn (`docs/perf/SITES-2026-12-11.md`, fourth round).

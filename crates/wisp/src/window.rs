@@ -3059,6 +3059,37 @@ mod tests {
         assert_eq!(number(parts[8], 1), 20.0, "{first}");
     }
 
+    /// Running out of stack was an error no `try` saw: the whole script ended. A browser
+    /// throws a `RangeError`, and pages count on catching it: to learn how deep they may go,
+    /// or to fall back to smaller pieces when a call with a very long argument list is
+    /// refused. And the handler that catches it must be able to call something.
+    #[test]
+    fn running_out_of_stack_can_be_caught() {
+        let page = "<!doctype html><body><p id='out'>-</p><script>\
+            const said = [];\
+            let depth = 0;\
+            const deeper = () => { depth++; deeper(); };\
+            try { deeper(); said.push('no end'); } catch (error) { said.push(error.name + ' ' + (depth > 50) + ' ' + (error instanceof RangeError)); }\
+            function count() { return arguments.length; }\
+            const many = new Array(3000000).fill(1);\
+            let got;\
+            try { got = count.apply(null, many); } catch (error) { got = [error.name, count(1, 2, 3)].join(' then '); }\
+            said.push(got);\
+            const pieces = [];\
+            for (let at = 0; at < many.length; at += 1000) pieces.push(count.apply(null, many.slice(at, at + 1000)));\
+            said.push(pieces.length + ' pieces of ' + pieces[0]);\
+            document.getElementById('out').textContent = said.join(' | ');\
+        </script><script>document.getElementById('out').textContent += ' | and the next script runs';</script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "RangeError true true | RangeError then 3 | 3000 pieces of 1000 | and the next script runs",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     /// A promise rejected with nobody to hear of it was dropped in silence: an `async`
     /// function that threw just stopped, and nothing said why a page went quiet.
     #[test]
