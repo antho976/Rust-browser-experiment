@@ -119,6 +119,7 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // wisp: being told what changed in the tree
     register_global_fn(context, "__blitz_reactions", 1, crate::dom::reactions::set_handler);
     register_global_fn(context, "__blitz_candidates", 1, crate::dom::reactions::candidates);
+    register_global_fn(context, "__blitz_inert", 3, crate::dom::reactions::make_inert);
     // wisp: `__blitz_html_dda(proto)`: an object that `typeof` calls "undefined" and `if`
     // takes for false, with that prototype. `document.all` is one in every browser, and
     // pages lean on it: `value !== document.all` is how a sanitizer tells it from a real

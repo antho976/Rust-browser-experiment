@@ -204,7 +204,15 @@ fn is_connected(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResul
 
 fn owner_document(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    let node_id = this_node_id(this)?;
+    // wisp: what a `<template>` holds is of another document, where nothing is alive. The
+    // script side makes that document the first time one is asked for.
+    if reactions::inert(&ctx, node_id) {
+        let other = context.global_object().get(boa_engine::js_string!("__blitz_inert_document"), context)?;
+        if other.is_object() {
+            return Ok(other);
+        }
+    }
     let root_id = ctx.doc.borrow().root_node().id;
     Ok(node_or_null(&ctx, Some(root_id), context))
 }
@@ -630,14 +638,36 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let deep = args.first().map(JsValue::to_boolean).unwrap_or(false);
+    let new_node_id = clone(&ctx, node_id, deep);
+    // wisp: a copy of what a `<template>` holds belongs where its source does, and is no
+    // more alive than it. `document.importNode` is how it is brought into the page.
+    if !reactions::inert(&ctx, node_id) {
+        reactions::made(&ctx, new_node_id);
+    }
+    Ok(node_wrapper(&ctx, new_node_id, context).into())
+}
 
+/// wisp: `document.importNode(node, deep)`: a copy that is of the page's document, whatever
+/// its source was of. A custom element among what is copied is one from here on.
+pub(crate) fn import_node(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let Some(node_id) = args.first().and_then(super::node_id_of_value) else {
+        return Err(JsNativeError::typ().with_message("importNode: the first argument is not a node").into());
+    };
+    let new_node_id = clone(&ctx, node_id, args.get(1).is_some_and(JsValue::to_boolean));
+    reactions::made(&ctx, new_node_id);
+    Ok(node_wrapper(&ctx, new_node_id, context).into())
+}
+
+/// A copy of `node_id`, with what is under it when `deep`. Nobody is told of it here.
+pub(crate) fn clone(ctx: &crate::state::DomCtx, node_id: NodeId, deep: bool) -> NodeId {
     enum CloneSrc {
         Element(blitz_dom::QualName, Vec<blitz_dom::Attribute>),
         Text(String),
         Other,
     }
 
-    let new_node_id = {
+    {
         let mut doc = ctx.doc.borrow_mut();
         if deep {
             doc.mutate().deep_clone_node(node_id)
@@ -656,10 +686,7 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
                 CloneSrc::Other => mutr.create_comment_node(""),
             }
         }
-    };
-
-    reactions::made(&ctx, new_node_id);
-    Ok(node_wrapper(&ctx, new_node_id, context).into())
+    }
 }
 
 // === Event listeners ===

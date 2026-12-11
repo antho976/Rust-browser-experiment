@@ -224,6 +224,24 @@ pub(super) fn install_for(tag: &str, proto: &JsObject, context: &mut Context) {
         "span" => "span", 1, "col colgroup"; "start" => "start", 1, "ol";
         "cols" => "cols", 20, "textarea"; "rows" => "rows", 2, "textarea"; "size" => "size", 0, "input select";
     ]);
+    if tag == "canvas" {
+        // wisp: a canvas hands these to the script side, which is compiled when first asked
+        // (`__blitz_canvas(member, canvas, ...arguments)`).
+        macro_rules! script_side {
+            ($($member:literal),*) => {$({
+                fn call(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+                    crate::dom::this_node_id(this)?;
+                    let canvas = context.global_object().get(boa_engine::js_string!("__blitz_canvas"), context)?;
+                    let Some(canvas) = canvas.as_callable() else { return Ok(JsValue::null()) };
+                    let mut all = vec![JsValue::from(boa_engine::js_string!($member)), this.clone()];
+                    all.extend_from_slice(args);
+                    canvas.call(&JsValue::undefined(), &all, context)
+                }
+                crate::dom::define_method(proto, $member, 1, call, context);
+            })*};
+        }
+        script_side!("getContext", "toDataURL", "toBlob");
+    }
     if tag == "img" {
         use crate::runtime::images;
         define_accessor(proto, "complete", Some(images::complete), None, context);

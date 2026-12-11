@@ -2795,6 +2795,123 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// A custom element inside a `<template>` was made alive when a script moved it about
+    /// there, and filled itself in: the template no longer matched what Polymer had read
+    /// from it, and stamping it on YouTube's watch page failed. What a template holds
+    /// belongs to another document, where nothing is alive until it is imported.
+    #[test]
+    fn what_a_template_holds_is_not_alive() {
+        let page = "<!doctype html><body><p id='out'>-</p><script>\
+            const said = [];\
+            let made = 0, told = [];\
+            customElements.define('x-item', class extends HTMLElement {\
+                static get observedAttributes() { return ['items']; }\
+                constructor() { super(); made++; }\
+                attributeChangedCallback(name, old, value) { told.push(name + '=' + value); }\
+                connectedCallback() { told.push('connected'); this.appendChild(document.createTextNode('filled')); }\
+            });\
+            const template = document.createElement('template');\
+            template.innerHTML = '<p>x</p><template is=\"x-item\" items=\"[[data]]\"><x-item></x-item></template>';\
+            const other = template.content.ownerDocument;\
+            said.push(other !== document && other instanceof Document && other.defaultView === null);\
+            said.push(template.ownerDocument === document && template.content.firstChild.ownerDocument === other);\
+            /* What Polymer does with a template inside a template. */\
+            const inner = template.content.querySelector('template');\
+            const wrap = inner.ownerDocument.createElement('x-item');\
+            inner.parentNode.replaceChild(wrap, inner);\
+            wrap.appendChild(inner);\
+            wrap.setAttribute('items', inner.getAttribute('items'));\
+            const moved = inner.content.ownerDocument.createDocumentFragment();\
+            moved.appendChild(inner.content);\
+            const lifeless = template.content.cloneNode(true);\
+            said.push('made ' + made + ' told ' + told.length);\
+            const copy = document.importNode(moved, true);\
+            said.push('imported ' + made + ' source ' + moved.firstChild.childNodes.length);\
+            const loose = document.createElement('div');\
+            loose.innerHTML = '<x-item></x-item>';\
+            said.push('loose ' + made);\
+            document.body.appendChild(loose);\
+            document.body.appendChild(lifeless);\
+            setTimeout(() => {\
+                said.push('joined ' + made + ' ' + told.join(' ') + ' source ' + moved.firstChild.childNodes.length);\
+                document.getElementById('out').textContent = said.join(', ');\
+            }, 0);\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "true, true, made 0 told 0, imported 1 source 0, loose 1, joined 3 connected items=[[data]] connected source 0",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    /// The engine's number formatter threw for a number that is not finite, wrote a
+    /// percentage as the bare fraction and could not give a number's parts.
+    #[test]
+    fn numbers_written_for_a_locale() {
+        let page = "<!doctype html><body><p id='out'>-</p><script>\
+            const plain = new Intl.NumberFormat('en');\
+            const said = [\
+                plain.format(NaN), plain.format(-Infinity), plain.format(undefined), plain.format(1234.5),\
+                new Intl.NumberFormat('en', { style: 'percent' }).format(0.256),\
+                new Intl.NumberFormat('de', { style: 'percent', maximumFractionDigits: 1 }).format(-0.2567),\
+                new Intl.NumberFormat('de').formatToParts(-1234.5).map((part) => part.type + ':' + part.value).join(' '),\
+                [1, NaN].map(plain.format).join(' '), plain.format === plain.format,\
+                NaN.toLocaleString(), (1234.5).toLocaleString('de'), (0.5).toLocaleString('en', { style: 'percent' }),\
+                new Intl.PluralRules('en').select(1),\
+            ];\
+            document.getElementById('out').textContent = said.join(', ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "NaN, -\u{221e}, NaN, 1,234.5, 26%, -25,7\u{a0}%, minusSign:- integer:1 group:. integer:234 decimal:, fraction:5, 1 NaN, true, NaN, 1.234,5, 50%, one",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    /// A canvas had no `getContext`: a script that prepared one (an animation library on
+    /// YouTube's watch page) stopped there. The context takes every call and keeps what it
+    /// is given; nothing is drawn yet.
+    #[test]
+    fn a_canvas_gives_a_context_that_takes_every_call() {
+        let page = "<!doctype html><body><p id='out'>-</p><canvas id='canvas' width='20' height='10'></canvas><script>\
+            const canvas = document.getElementById('canvas');\
+            const context = canvas.getContext('2d');\
+            context.fillStyle = 'rgba(0,0,0,0)';\
+            context.fillRect(0, 0, 1, 1);\
+            context.save();\
+            context.translate(5, 6);\
+            context.scale(2, 2);\
+            const moved = context.getTransform();\
+            context.lineWidth = 'junk';\
+            context.restore();\
+            context.createLinearGradient(0, 0, 1, 1).addColorStop(0, 'red');\
+            let refused = '';\
+            try { new CanvasRenderingContext2D(); } catch (error) { refused = error.name; }\
+            const said = [\
+                context === canvas.getContext('2d'), canvas.getContext('webgl'), context.canvas === canvas,\
+                context.fillStyle, moved.a + ' ' + moved.e + ' ' + moved.f, context.getTransform().isIdentity,\
+                context.lineWidth, context.getImageData(0, 0, 2, 2).data.length, canvas.toDataURL().slice(0, 14),\
+                canvas.width, context instanceof CanvasRenderingContext2D, refused,\
+                'getContext' in document.createElement('div'),\
+            ];\
+            document.getElementById('out').textContent = said.join(', ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "true, , true, rgba(0,0,0,0), 2 5 6, true, 1, 16, data:image/png, 20, true, TypeError, false",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     /// A handler written in the markup ran only for `<body onload>`.
     #[test]
     fn a_handler_written_in_the_markup_runs() {

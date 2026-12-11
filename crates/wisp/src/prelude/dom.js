@@ -77,6 +77,36 @@
     get implementation() { return { hasFeature: () => true, createHTMLDocument: standIn }; },
     get all() { return all ??= __blitz_html_dda(everything); },
   };
+  // The document that what a `<template>` holds belongs to. Nothing in it is alive: an
+  // element it makes is no custom element, and no script of it runs. It has no tree of its
+  // own; a page asks it only to make things (Polymer makes its `<dom-if>` and its fragments
+  // here, and counts on them staying as they were written).
+  const make = __blitz_inert;
+  const inert = Object.create(Document.prototype, Object.getOwnPropertyDescriptors({
+    get nodeType() { return 9; },
+    get nodeName() { return "#document"; },
+    get defaultView() { return null; },
+    get ownerDocument() { return null; },
+    get parentNode() { return null; },
+    get isConnected() { return false; },
+    get documentElement() { return null; },
+    get head() { return null; },
+    get body() { return null; },
+    get firstChild() { return null; },
+    get childNodes() { return []; },
+    get implementation() { return whole.implementation; },
+    createElement(name) { return make("element", null, String(name)); },
+    createElementNS(namespace, name) { return make("element", namespace ?? "", String(name)); },
+    createDocumentFragment() { return make("fragment"); },
+    createTextNode(text) { return document.createTextNode(text); },
+    createComment(text) { return document.createComment(text); },
+    importNode(node, deep = false) { return make("clone", node, deep); },
+    adoptNode(node) { node.parentNode?.removeChild(node); return node; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    getElementById() { return null; },
+    contains() { return false; },
+  }));
   // `new Audio()` is an `<audio>` that is not in the page. Nothing plays yet: it can be asked
   // to, and says it cannot.
   const Audio = function Audio(src) {
@@ -90,6 +120,7 @@
   };
   return {
     Audio,
+    __blitz_inert_document: inert,
     element: Object.getOwnPropertyDescriptors(element),
     node: Object.getOwnPropertyDescriptors(node),
     document: Object.getOwnPropertyDescriptors(whole),

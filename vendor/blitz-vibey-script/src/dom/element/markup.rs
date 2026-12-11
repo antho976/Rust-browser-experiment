@@ -225,6 +225,8 @@ pub(super) fn get_content(
 
     // Lazily create the contents fragment for templates created by script
     let contents_id = ctx.doc.borrow_mut().mutate().template_contents(node_id);
+    // wisp: what it holds is not of the page's document (`reactions::inert`)
+    ctx.state.borrow_mut().inert_roots.insert(contents_id);
     Ok(node_wrapper(&ctx, contents_id, context).into())
 }
 

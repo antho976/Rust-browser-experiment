@@ -63,6 +63,56 @@ pub(crate) fn connected(doc: &BaseDocument, mut id: NodeId) -> bool {
     }
 }
 
+/// Whether `node` is in a tree that is not of the page's document: under what a
+/// `<template>` holds, or under a fragment the document of such trees made. An element
+/// there is not alive: it is no custom element until it is brought into the page's own
+/// document, and what is cloned from it there is not either.
+pub(crate) fn inert(ctx: &DomCtx, mut id: NodeId) -> bool {
+    let state = ctx.state.borrow();
+    if state.inert_roots.is_empty() {
+        return false;
+    }
+    let doc = ctx.doc.borrow();
+    while let Some(parent) = doc.get_node(id).and_then(|node| node.parent) {
+        id = parent;
+    }
+    state.inert_roots.contains(&id)
+}
+
+/// `__blitz_inert(what, ...)`: what the document of such trees makes, none of it alive.
+/// `"element", namespace or null, name`; `"fragment"`; `"clone", node, deep`.
+pub(crate) fn make_inert(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let what = args.first().cloned().unwrap_or_default().to_string(context)?.to_std_string_escaped();
+    let text = |index: usize, context: &mut Context| -> JsResult<Option<String>> {
+        match args.get(index) {
+            Some(value) if !value.is_null_or_undefined() => Ok(Some(value.to_string(context)?.to_std_string_escaped())),
+            _ => Ok(None),
+        }
+    };
+    let made = match what.as_str() {
+        "element" => {
+            let namespace = text(1, context)?;
+            let name = text(2, context)?.unwrap_or_default();
+            let name = match namespace {
+                Some(namespace) => super::qual_name_ns(&name, &namespace),
+                None => super::qual_name(&name.to_ascii_lowercase()),
+            };
+            ctx.doc.borrow_mut().mutate().create_element(name, Vec::new())
+        }
+        "clone" => {
+            let Some(node) = args.get(1).and_then(node_id_of_value) else { return Ok(JsValue::null()) };
+            super::node::clone(&ctx, node, args.get(2).is_some_and(JsValue::to_boolean))
+        }
+        _ => {
+            let fragment = ctx.doc.borrow_mut().mutate().create_element(super::qual_name("#document-fragment"), Vec::new());
+            ctx.state.borrow_mut().inert_roots.insert(fragment);
+            fragment
+        }
+    };
+    Ok(node_wrapper(&ctx, made, context).into())
+}
+
 /// Where `nodes` are now, before they are moved or removed. Empty when nobody watches.
 pub(crate) fn leaving(ctx: &DomCtx, nodes: &[NodeId]) -> Vec<Gone> {
     if nodes.is_empty() || !watching(ctx) {

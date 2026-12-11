@@ -94,8 +94,10 @@ can use (not drawn), sheets a script makes, and a fix to the engine's `this`.
 **YouTube's home page renders**, with no script errors, at about 6 s of CPU (20.6 before the
 engine's scopes got an index, `docs/perf/SCOPES-2026-12-11.md`) and 480 MiB. **GitHub's
 repository page loads**, with no script errors, at 2.4 s and 215 MiB. **YouTube's search
-results render** with their thumbnails (17 s, 740 MiB). Next: YouTube's watch page, the
-search page's CPU and memory, then drawing shadow trees.
+results render** with their thumbnails (19 s, 760 MiB), and **its watch page renders**
+without playing (11.5 s, 630 MiB), which is where this phase was to end. Next: what is
+still wrong on those pages, the search page's CPU and memory, a canvas that draws, then
+drawing shadow trees.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -219,6 +221,11 @@ Things the readings showed and nobody has explained or acted on yet.
   threads for wall time; unmeasured.
 - The stripped binary is 44.9 MiB: 20.0 before the script engine, 30.5 with it, and 14.4
   more for `Intl`'s data in every locale. A smaller set of locales has not been tried.
+- A canvas takes every drawing call and draws nothing; no WebGL
+  (`docs/perf/SITES-2026-12-11.md`, seventh round).
+- `Intl`: no `RelativeTimeFormat`, no currencies or units (the engine refuses them), no
+  word-breaking data for `Segmenter`; where the percent sign goes is known for some thirty
+  languages.
 - A picture that fails is told `error` only after 30 s (Blitz does not say it failed), and
   an image outside the page is never fetched (`docs/perf/SITES-2026-12-11.md`, sixth round).
 - YouTube's search page: 17 s of CPU and 740 MiB. Its one profile predates the last fix
@@ -226,8 +233,7 @@ Things the readings showed and nobody has explained or acted on yet.
 - The profiler (`--features profile`) crashed twice in three runs on that page; the same
   binary without `WISP_PROFILE` does not.
 - Shadow trees are not drawn (`docs/perf/SITES-2026-12-11.md`, fourth round).
-- `Intl.RelativeTimeFormat` is missing from the engine, `Intl.Segmenter` by word has no
-  data, and there is no `crypto.subtle`.
+- There is no `crypto.subtle`.
 - GitHub's repository page waits out the 20 s limit of a load for something that never
   arrives.
 - Firefox has no fair at-rest reading (`docs/perf/REST-2026-12-10.md`); neither Firefox nor

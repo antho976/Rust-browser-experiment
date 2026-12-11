@@ -154,10 +154,18 @@
           if (watched && !reported) record("childList", parent, { addedNodes: nodes });
           if (!custom) break;
           const connected = parent.isConnected;
+          // An element that joins a tree outside the page stays as it is until the tree
+          // joins the page: what a script moves about inside a `<template>` is not alive.
+          // (A shadow tree is outside the page to the bindings, and alive.)
+          let alive = connected;
+          if (!alive) {
+            const root = parent.getRootNode();
+            alive = root.nodeType === 11 && root.host != null;
+          }
           for (const node of nodes) {
             for (const element of candidates(node)) {
               const state = states.get(element);
-              if (state === undefined) upgrade(element);
+              if (state === undefined) { if (alive) upgrade(element); }
               else if (state !== failed && connected && state.connected) call(element, state.connected, []);
             }
           }

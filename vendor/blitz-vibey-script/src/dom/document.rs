@@ -82,6 +82,7 @@ pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
         context,
     );
     define_method(proto, "createComment", 1, create_comment, context);
+    define_method(proto, "importNode", 2, super::node::import_node, context);
     define_method(
         proto,
         "createDocumentFragment",

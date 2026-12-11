@@ -138,8 +138,16 @@
     "ClipboardEvent StorageEvent ToggleEvent").split(" "));
   members(Document.prototype, "page", "document", "cookie");
   members(Document.prototype, "dom", "document", "implementation all");
-  onDemand("dom", ["Audio"]);
+  onDemand("dom", ["Audio", "__blitz_inert_document"]);
   onDemand("crypto", ["crypto", "Crypto"]);
+  onDemand("canvas", ["__blitz_canvas", "CanvasRenderingContext2D", "CanvasGradient", "CanvasPattern", "ImageData", "Path2D"]);
+  // The engine's `Intl` is mended the first time a page names it (the "intl" part). A number
+  // written for its locale without naming it goes the same way.
+  Object.defineProperty(globalThis, "__blitz_intl", { value: Intl });
+  onDemand("intl", ["Intl"], true);
+  Number.prototype.toLocaleString = function toLocaleString(locales, options) {
+    return new Intl.NumberFormat(locales, options).format(this.valueOf());
+  };
   onDemand("shadow", ["ShadowRoot", "ElementInternals", "CustomStateSet"], true);
   members(Element.prototype, "shadow", "element", "attachShadow shadowRoot assignedSlot attachInternals");
   members(Document.prototype, "shadow", "document", "adoptedStyleSheets");
@@ -308,7 +316,6 @@
     add(Node.prototype, { ...positions, getRootNode() { let node = this; while (node.parentNode) node = node.parentNode; return node; } });
   }
   add(Document.prototype, {
-    importNode(node, deep = false) { return node.cloneNode(deep); },
     adoptNode(node) { node.parentNode?.removeChild(node); return node; },
   });
 
