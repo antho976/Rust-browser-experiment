@@ -7,6 +7,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Waker};
+use std::time::Instant;
 
 use anyrender_vello_cpu::VelloCpuWindowRenderer;
 use blitz_dom::node::Attribute;
@@ -15,6 +16,8 @@ use blitz_dom::{
     NodeId, NoopEventHandler, QualName, local_name, ns,
 };
 use blitz_html::HtmlDocument;
+use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use blitz_shell::{BlitzApplication, BlitzShellProxy, WindowConfig, create_default_event_loop};
 use blitz_traits::events::{DomEvent, DomEventData, EventState, UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
@@ -27,6 +30,7 @@ use winit::monitor::Fullscreen;
 use winit::window::WindowAttributes;
 
 use crate::page::Net;
+use crate::script::{self, PageDoc, Parsed, Scripted};
 
 pub fn run(start: Url, width: u32, height: u32, fullscreen: bool) -> Result<(), String> {
     let event_loop = create_default_event_loop();
@@ -43,7 +47,7 @@ pub fn run(start: Url, width: u32, height: u32, fullscreen: bool) -> Result<(), 
     let mut app = BlitzApplication::new(proxy, events);
     app.add_window(WindowConfig::with_attributes(
         Box::new(browser),
-        VelloCpuWindowRenderer::new(),
+        VelloCpuWindowRenderer::with_renderer(crate::headless::renderer(0, 0)),
         attributes,
     ));
     event_loop.run_app(Box::new(app)).map_err(|e| e.to_string())
@@ -91,6 +95,8 @@ enum Msg {
     /// A link was followed or a form submitted inside a tab's page.
     Navigate { tab: u64, url: Url },
     Fetched { tab: u64, generation: u64, kind: Kind, asked: Url, result: Result<(String, Bytes), String> },
+    /// The scripts a parsed page names have been fetched; it can run them and be shown.
+    Scripts { tab: u64, generation: u64, sources: HashMap<Url, String> },
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +168,10 @@ struct Tab {
     /// What the URL bar shows for this tab.
     address: String,
     restore: Option<(Restore, u8)>,
+    /// A page that has been parsed and is waiting for its scripts before it is shown.
+    waiting: Option<(Box<Scripted>, Kind, Url)>,
+    /// Uncaught script errors in the page on screen.
+    js_errors: usize,
 }
 
 struct Browser {
@@ -174,6 +184,38 @@ struct Browser {
     tabs: Vec<Tab>,
     active: usize,
     next_tab: u64,
+    frames: Option<FrameLog>,
+}
+
+/// With `WISP_FRAMES=<file>`, every frame is logged there: for measuring, not for use.
+struct FrameLog {
+    path: std::path::PathBuf,
+    last_frame: Option<Instant>,
+    last_write: Instant,
+    lines: String,
+}
+
+impl FrameLog {
+    fn from_env() -> Option<Self> {
+        let path = std::env::var_os("WISP_FRAMES")?.into();
+        Some(Self { path, last_frame: None, last_write: Instant::now(), lines: String::new() })
+    }
+
+    /// One line a frame: milliseconds since the last frame began, and spent on layout in this one.
+    fn frame(&mut self, began: Instant) {
+        use std::fmt::Write as _;
+        let since = self.last_frame.map_or(0.0, |last| (began - last).as_secs_f64() * 1e3);
+        let _ = writeln!(self.lines, "{since:.3} {:.3}", began.elapsed().as_secs_f64() * 1e3);
+        self.last_frame = Some(began);
+        if self.last_write.elapsed().as_secs() >= 1 {
+            use std::io::Write as _;
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+                let _ = file.write_all(self.lines.as_bytes());
+            }
+            self.lines.clear();
+            self.last_write = Instant::now();
+        }
+    }
 }
 
 const BLANK: &str = "about:blank";
@@ -206,6 +248,7 @@ impl Browser {
             tabs: Vec::new(),
             active: 0,
             next_tab: 1,
+            frames: FrameLog::from_env(),
         };
         browser.open_tab(start);
         browser
@@ -247,6 +290,8 @@ impl Browser {
             title: String::new(),
             address: if url.as_str() == BLANK { String::new() } else { url.to_string() },
             restore: None,
+            waiting: None,
+            js_errors: 0,
         });
         self.select(self.tabs.len() - 1);
         self.load(self.tabs.len() - 1, url, Kind::Push);
@@ -313,6 +358,48 @@ impl Browser {
         self.chrome.shell_provider.request_redraw();
     }
 
+    /// The engine panicked while working on this tab's page. The page is gone (what state it
+    /// was left in is unknown); the tab, its history and every other tab stay.
+    fn crashed(&mut self, index: usize) {
+        let tab = &mut self.tabs[index];
+        tab.waiting = None;
+        tab.restore = None;
+        tab.loading = false;
+        tab.title = "Page crashed".to_string();
+        let (host, label) = (tab.host, tab.label);
+        let address = tab.address.clone();
+        let page = HtmlDocument::from_markup(
+            &error_page_titled("This page crashed", &address, "Something in it broke the engine. Reload to try again."),
+            DocumentConfig {
+                shell_provider: Some(Arc::clone(&self.chrome.shell_provider)),
+                ..Default::default()
+            },
+        );
+        let mut dom = self.chrome.mutate();
+        dom.set_sub_document(host, Box::new(page));
+        dom.set_node_text(label, "Page crashed");
+        drop(dom);
+        if index == self.active {
+            self.describe();
+        }
+    }
+
+    /// Follow a page's title when a script changes it after the load.
+    fn retitle(&mut self, index: usize, title: Option<String>) {
+        let Some(title) = title.map(|title| title.trim().to_string()).filter(|title| !title.is_empty()) else {
+            return;
+        };
+        if self.tabs[index].title == title {
+            return;
+        }
+        let label = self.tabs[index].label;
+        self.chrome.mutate().set_node_text(label, &title);
+        self.tabs[index].title = title;
+        if index == self.active {
+            self.describe();
+        }
+    }
+
     fn index_of(&self, tab: u64) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == tab)
     }
@@ -325,6 +412,7 @@ impl Browser {
         let tab = &mut self.tabs[index];
         tab.generation += 1;
         tab.loading = true;
+        tab.waiting = None;
         tab.address = if url.as_str() == BLANK { String::new() } else { url.to_string() };
         let (id, generation) = (tab.id, tab.generation);
 
@@ -377,7 +465,7 @@ impl Browser {
         };
 
         // Parsing happens here, on the window's thread: tens of milliseconds for a large page.
-        let page = HtmlDocument::from_markup(
+        let parsed = script::parse(
             &markup,
             DocumentConfig {
                 base_url: Some(url.to_string()),
@@ -387,9 +475,47 @@ impl Browser {
                 ..Default::default()
             },
         );
-        let title = page.find_title_node().map(|node| node.text_content());
+        match parsed {
+            Parsed::Ready(page) => self.present(index, kind, url, page),
+            Parsed::Scripted(scripted) if scripted.wanted.is_empty() => {
+                self.run_and_present(index, kind, url, scripted, HashMap::new());
+            }
+            Parsed::Scripted(scripted) => {
+                // Scripts run in document order, so the page waits for all of the ones it names.
+                let (id, generation) = (self.tabs[index].id, self.tabs[index].generation);
+                let fetches: Vec<_> = scripted
+                    .wanted
+                    .iter()
+                    .map(|url| self.net.runtime.spawn(script::fetch_source(Arc::clone(&self.net.provider), url.clone())))
+                    .collect();
+                self.tabs[index].waiting = Some((scripted, kind, url));
+                let tx = self.tx.clone();
+                let wake = self.wake.clone();
+                self.net.runtime.spawn(async move {
+                    let mut sources = HashMap::new();
+                    for fetch in fetches {
+                        if let Ok(Some((url, text))) = fetch.await {
+                            sources.insert(url, text);
+                        }
+                    }
+                    let _ = tx.send(Msg::Scripts { tab: id, generation, sources });
+                    wake.wake();
+                });
+            }
+        }
+    }
+
+    fn run_and_present(&mut self, index: usize, kind: Kind, url: Url, scripted: Box<Scripted>, sources: HashMap<Url, String>) {
+        let (page, ran) = scripted.run(sources, self.net.for_scripts());
+        self.tabs[index].js_errors = ran.errors;
+        self.present(index, kind, url, page);
+    }
+
+    /// Put a page that is ready on screen, and make the tab's history and toolbar say so.
+    fn present(&mut self, index: usize, kind: Kind, url: Url, page: PageDoc) {
+        let title = page.inner().find_title_node().map(|node| node.text_content());
         let (host, label) = (self.tabs[index].host, self.tabs[index].label);
-        self.chrome.mutate().set_sub_document(host, Box::new(page));
+        self.chrome.mutate().set_sub_document(host, page.boxed());
 
         let tab = &mut self.tabs[index];
         let blank = url.as_str() == BLANK;
@@ -619,6 +745,14 @@ impl Browser {
                         self.show(index, kind, asked, result);
                     }
                 }
+                Msg::Scripts { tab, generation, sources } => {
+                    if let Some(index) = self.index_of(tab)
+                        && self.tabs[index].generation == generation
+                        && let Some((scripted, kind, url)) = self.tabs[index].waiting.take()
+                    {
+                        self.run_and_present(index, kind, url, scripted, sources);
+                    }
+                }
             }
         }
         changed
@@ -650,7 +784,18 @@ impl Document for Browser {
             let tabs = self.tabs.iter().map(|tab| (tab.id, tab.button, tab.close)).collect();
             let handler = ChromeEvents { ids: self.ids, tabs, actions: &mut actions, url_enter: false };
             let mut driver = EventDriver::new(&mut self.chrome, handler);
-            driver.handle_ui_event(event);
+            // The event goes on into the page, and its scripts, from here.
+            if catch_unwind(AssertUnwindSafe(|| driver.handle_ui_event(event))).is_err() {
+                self.crashed(self.active);
+            }
+            // A listener in the page may have renamed it.
+            let host = self.tabs[self.active].host;
+            let title = self
+                .chrome
+                .get_node(host)
+                .and_then(|host| host.subdoc())
+                .and_then(|page| page.inner().find_title_node().map(|node| node.text_content()));
+            self.retitle(self.active, title);
         }
         for action in actions {
             self.act(action);
@@ -666,6 +811,28 @@ impl Document for Browser {
         }
 
         let mut changed = self.drain();
+        // Only the page on screen runs its timers. One out of sight is frozen until it is shown
+        // again: the cheapest thing a hidden tab can do is nothing.
+        let host = self.tabs[self.active].host;
+        if let Some(page) = self.chrome.get_node_mut(host).and_then(|host| host.subdoc_mut()) {
+            let waker = self.wake.0.lock().unwrap().clone();
+            let polled = catch_unwind(AssertUnwindSafe(|| {
+                // A script may have renamed the page.
+                page.poll(waker.as_ref().map(Context::from_waker))
+                    .then(|| page.inner().find_title_node().map(|node| node.text_content()))
+            }));
+            match polled {
+                Ok(Some(title)) => {
+                    changed = true;
+                    self.retitle(self.active, title);
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    changed = true;
+                    self.crashed(self.active);
+                }
+            }
+        }
         if self.chrome.has_pending_events() {
             EventDriver::new(&mut self.chrome, NoopEventHandler).flush_pending_events();
             changed = true;
@@ -674,8 +841,13 @@ impl Document for Browser {
     }
 
     fn resolve_and_settle(&mut self, now: Timestamp, waker: Option<&Waker>) {
+        let began = Instant::now();
         // As the default does: lay out, let queued events run, lay out what they changed.
-        self.chrome.resolve_frame(now);
+        // Laying out the toolbar lays out the page inside it.
+        if catch_unwind(AssertUnwindSafe(|| self.chrome.resolve_frame(now))).is_err() {
+            self.crashed(self.active);
+            self.chrome.resolve_frame(now);
+        }
         let mut passes = 0;
         while self.chrome.has_pending_events() {
             if passes == 3 {
@@ -690,6 +862,9 @@ impl Document for Browser {
         }
         // Scrolling moves nothing in the layout, so it is in time for this frame's paint.
         self.apply_restores();
+        if let Some(frames) = &mut self.frames {
+            frames.frame(began);
+        }
     }
 }
 
@@ -798,20 +973,24 @@ fn class(value: &str) -> Attribute {
 }
 
 fn error_page(url: &str, error: &str) -> String {
+    error_page_titled("This page could not be loaded", url, error)
+}
+
+fn error_page_titled(heading: &str, url: &str, detail: &str) -> String {
     let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     format!(
-        "<!doctype html><title>Could not load</title>\
+        "<!doctype html><title>{heading}</title>\
          <body style=\"font: 15px/1.5 system-ui, sans-serif; margin: 4em auto; max-width: 36em; color: #27272a\">\
-         <h1 style=\"font-size: 1.4em\">This page could not be loaded</h1>\
+         <h1 id=\"what\" style=\"font-size: 1.4em\">{heading}</h1>\
          <p style=\"word-break: break-all\">{}</p><p style=\"color: #71717a\">{}</p></body>",
         escape(url),
-        escape(error)
+        escape(detail)
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use blitz_traits::events::{
         BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta, BlitzWheelEvent, BlitzWheelPhase,
@@ -1083,6 +1262,278 @@ mod tests {
         let mut browser = Browser::new(Net::new(Arc::new(NoWake)), Url::from_file_path(&path).unwrap());
         settle(&mut browser);
         assert_eq!(active(&browser).title, "Caf\u{e9}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// The text of the element with this id in the page on screen.
+    fn text_of(browser: &Browser, id: &str) -> String {
+        let host = browser.chrome.get_node(active(browser).host).unwrap();
+        let page = host.subdoc().expect("a page is shown").inner();
+        let node = page.get_element_by_id(id).unwrap_or_else(|| panic!("no #{id}"));
+        page.get_node(node).unwrap().text_content()
+    }
+
+    /// Where the middle of the element with this id is, in window coordinates.
+    fn middle_of(browser: &Browser, id: &str) -> (f32, f32) {
+        let host = browser.chrome.get_node(active(browser).host).unwrap();
+        let origin = host.absolute_position(0.0, 0.0);
+        let page = host.subdoc().unwrap().inner();
+        let node = page.get_node(page.get_element_by_id(id).unwrap()).unwrap();
+        let at = node.absolute_position(0.0, 0.0);
+        let size = node.final_layout().size;
+        (origin.x + at.x + size.width / 2.0, origin.y + at.y + size.height / 2.0)
+    }
+
+    fn click(browser: &mut Browser, (x, y): (f32, f32)) {
+        send(browser, UiEventData::PointerMove(pointer(x, y, false)));
+        send(browser, UiEventData::PointerDown(pointer(x, y, true)));
+        send(browser, UiEventData::PointerUp(pointer(x, y, false)));
+    }
+
+    #[test]
+    fn a_script_builds_the_page_and_names_it() {
+        let (browser, path) = browser(
+            "<!doctype html><title>Before</title><body><p id='out'>static</p><ul id='list'></ul>\
+             <script>\
+               document.getElementById('out').textContent = 'sum ' + [1, 2, 3].reduce((a, b) => a + b);\
+               for (const name of ['a', 'b', 'c']) {\
+                 const item = document.createElement('li');\
+                 item.textContent = name;\
+                 document.getElementById('list').appendChild(item);\
+               }\
+               document.title = 'After';\
+             </script>",
+        );
+        assert_eq!(text_of(&browser, "out"), "sum 6");
+        assert_eq!(text_of(&browser, "list"), "abc");
+        assert_eq!(active(&browser).title, "After");
+        assert_eq!(active(&browser).js_errors, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_script_in_its_own_file_runs_before_the_one_after_it() {
+        let js = std::env::temp_dir().join(format!("wisp-test-{}-order.js", std::process::id()));
+        std::fs::write(&js, "window.fromFile = 'file first';").unwrap();
+        let html = format!(
+            "<!doctype html><body><p id='out'></p><script src='{}'></script>\
+             <script>document.getElementById('out').textContent = window.fromFile + ', then inline';</script>",
+            Url::from_file_path(&js).unwrap()
+        );
+        let (browser, path) = browser(&html);
+        assert_eq!(text_of(&browser, "out"), "file first, then inline");
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(js);
+    }
+
+    #[test]
+    fn a_click_reaches_the_pages_listener() {
+        let (mut browser, path) = browser(
+            "<!doctype html><body><button id='more' style='width:120px;height:40px'>More</button>\
+             <p id='count'>0</p>\
+             <script>\
+               let clicks = 0;\
+               document.getElementById('more').addEventListener('click', () => {\
+                 document.getElementById('count').textContent = String(++clicks);\
+               });\
+             </script>",
+        );
+        let button = middle_of(&browser, "more");
+        click(&mut browser, button);
+        click(&mut browser, button);
+        assert_eq!(text_of(&browser, "count"), "2");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_timer_runs_while_the_page_is_on_screen_and_not_while_it_is_hidden() {
+        let (mut browser, path) = browser(
+            "<!doctype html><body><p id='out'>waiting</p>\
+             <script>setTimeout(() => { document.getElementById('out').textContent = 'done'; }, 30);</script>",
+        );
+        assert_eq!(text_of(&browser, "out"), "waiting");
+
+        // Behind another tab, the timer comes due and nothing runs it.
+        key(&mut browser, Key::Character("t".into()), Modifiers::CONTROL);
+        std::thread::sleep(Duration::from_millis(60));
+        browser.poll(None);
+        key(&mut browser, Key::Named(NamedKey::Tab), Modifiers::CONTROL);
+        browser.poll(None);
+        frame(&mut browser);
+        assert_eq!(text_of(&browser, "out"), "done", "it runs once the page is back");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_page_without_scripts_never_gets_an_engine() {
+        for markup in [
+            "<!doctype html><p>plain</p>",
+            "<!doctype html><script type='application/ld+json'>{\"a\": 1}</script><p>data only</p>",
+        ] {
+            assert!(matches!(script::parse(markup, DocumentConfig::default()), Parsed::Ready(PageDoc::Static(_))));
+        }
+        for markup in [
+            "<!doctype html><script>1</script>",
+            "<!doctype html><script type='module'>1</script>",
+            "<!doctype html><button onclick='1'>x</button>",
+        ] {
+            assert!(matches!(script::parse(markup, DocumentConfig::default()), Parsed::Scripted(_)));
+        }
+    }
+
+    #[test]
+    fn an_error_in_a_script_is_counted_and_the_page_still_shows() {
+        let (browser, path) = browser(
+            "<!doctype html><body><p id='out'>shown</p><script>nothing.here();</script>\
+             <script>document.getElementById('out').textContent += ' and the next script ran';</script>",
+        );
+        assert_eq!(text_of(&browser, "out"), "shown and the next script ran");
+        assert_eq!(active(&browser).js_errors, 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// The corpus's script-built page, from a folder of its own with a small data file.
+    fn app() -> (Browser, std::path::PathBuf) {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("wisp-test-{}-app-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pages = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/pages");
+        for name in ["app.html", "app.js"] {
+            std::fs::copy(pages.join(name), dir.join(name)).unwrap();
+        }
+        std::fs::write(
+            dir.join("app.json"),
+            r#"[{"id":1,"name":"Quiet Valve","kind":"valve","stock":4,"price":900},
+                {"id":2,"name":"Fast Gear","kind":"gear","stock":10,"price":250},
+                {"id":3,"name":"Lean Gear","kind":"gear","stock":1,"price":100}]"#,
+        )
+        .unwrap();
+        let mut browser = Browser::new(Net::new(Arc::new(NoWake)), Url::from_file_path(dir.join("app.html")).unwrap());
+        browser.chrome.set_viewport(Viewport::new(1000, 700, 1.0, ColorScheme::Light));
+        settle(&mut browser);
+        (browser, dir)
+    }
+
+    /// Where the middle of the first element matching a selector is, in window coordinates.
+    fn middle_of_first(browser: &Browser, selector: &str) -> (f32, f32) {
+        let host = browser.chrome.get_node(active(browser).host).unwrap();
+        let origin = host.absolute_position(0.0, 0.0);
+        let page = host.subdoc().unwrap().inner();
+        let node = page.query_selector(selector).unwrap().unwrap_or_else(|| panic!("no {selector}"));
+        let node = page.get_node(node).unwrap();
+        let at = node.absolute_position(0.0, 0.0);
+        let size = node.final_layout().size;
+        (origin.x + at.x + size.width / 2.0, origin.y + at.y + size.height / 2.0)
+    }
+
+    #[test]
+    fn the_script_built_app_loads_sorts_and_switches_views() {
+        let (mut browser, dir) = app();
+        assert_eq!(active(&browser).js_errors, 0);
+        assert_eq!(active(&browser).title, "Parts: list (3)");
+        assert_eq!(text_of(&browser, "status"), "3 of 3 parts");
+        assert!(text_of(&browser, "rows").starts_with("Fast Gear"), "sorted by name");
+
+        // A click on a column header sorts by it; a second one reverses.
+        let price = middle_of_first(&browser, "th[data-sort=price]");
+        click(&mut browser, price);
+        assert!(text_of(&browser, "rows").starts_with("Lean Gear"), "cheapest first: {}", text_of(&browser, "rows"));
+        let price = middle_of_first(&browser, "th[data-sort=price]");
+        click(&mut browser, price);
+        assert!(text_of(&browser, "rows").starts_with("Quiet Valve"));
+
+        // A click in the page's own navigation changes the #fragment, and the view with it.
+        let totals = middle_of_first(&browser, "a[data-view=totals]");
+        click(&mut browser, totals);
+        browser.poll(None);
+        frame(&mut browser);
+        assert_eq!(active(&browser).title, "Parts: totals (3)");
+        assert!(text_of(&browser, "totals").contains("gear11"), "11 gears in stock: {}", text_of(&browser, "totals"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_apps_timer_ticks_and_stops() {
+        let (mut browser, dir) = app();
+        let about = middle_of_first(&browser, "a[data-view=about]");
+        click(&mut browser, about);
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(10));
+            browser.poll(None);
+        }
+        frame(&mut browser);
+        assert_eq!(text_of(&browser, "ticks"), "5", "five ticks, then the page clears its interval");
+        assert_eq!(text_of(&browser, "engine"), "function function function function");
+        assert_eq!(text_of(&browser, "loaded"), "3");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn typing_in_the_apps_filter_narrows_the_list() {
+        let (mut browser, dir) = app();
+        let filter = middle_of_first(&browser, "#filter");
+        click(&mut browser, filter);
+        for letter in ["g", "e", "a", "r"] {
+            let event = BlitzKeyEvent {
+                key: Key::Character(letter.into()),
+                code: Code::Unidentified,
+                modifiers: Modifiers::empty(),
+                location: Location::Standard,
+                is_auto_repeating: false,
+                is_composing: false,
+                state: KeyState::Pressed,
+                text: Some(letter.into()),
+            };
+            send(&mut browser, UiEventData::KeyDown(event));
+        }
+        assert_eq!(text_of(&browser, "status"), "2 of 3 parts");
+        assert_eq!(active(&browser).title, "Parts: list (2)", "the tab follows the page's title");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Only where panics unwind (`cargo test`, the `contained` profile): elsewhere they abort.
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn a_page_that_panics_the_engine_is_shown_as_crashed_and_the_rest_carries_on() {
+        // The page replaces the text box being typed in from inside its own input event, which
+        // the engine does not survive (a node it still holds has lost its place in the layout).
+        let (mut browser, path) = browser(
+            "<!doctype html><title>Fragile</title><body><div id='view'><input id='box'></div>\
+             <script>\
+               const view = document.getElementById('view');\
+               view.addEventListener('input', () => {\
+                 view.innerHTML = '<input id=\"box\">';\
+                 document.getElementById('box').focus();\
+               });\
+             </script>",
+        );
+        key(&mut browser, Key::Character("t".into()), Modifiers::CONTROL);
+        key(&mut browser, Key::Named(NamedKey::Tab), Modifiers::CONTROL);
+        let input = middle_of_first(&browser, "#box");
+        click(&mut browser, input);
+        let event = BlitzKeyEvent {
+            key: Key::Character("g".into()),
+            code: Code::Unidentified,
+            modifiers: Modifiers::empty(),
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: Some("g".into()),
+        };
+        send(&mut browser, UiEventData::KeyDown(event));
+
+        if active(&browser).title == "Page crashed" {
+            assert_eq!(text_of(&browser, "what"), "This page crashed");
+        } else {
+            // The engine has been fixed upstream: the page simply works.
+            assert_eq!(active(&browser).title, "Fragile");
+        }
+        assert_eq!(browser.tabs.len(), 2, "the other tab is untouched");
+        key(&mut browser, Key::Named(NamedKey::F5), Modifiers::empty());
+        settle(&mut browser);
+        assert_eq!(active(&browser).title, "Fragile", "and a reload brings the page back");
         let _ = std::fs::remove_file(path);
     }
 }

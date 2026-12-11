@@ -1,0 +1,88 @@
+{
+ "meta": {
+  "when": "2026-12-10 20:42:16",
+  "viewport": [
+   1280,
+   800
+  ],
+  "runs": 3,
+  "settle_s": 8,
+  "watch_s": 20,
+  "scroll": false,
+  "label": ""
+ },
+ "runs": [
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0002999862022696584,
+   "wakeups_per_s": 0.0499977003782764,
+   "pss_kib": 79022,
+   "anon_kib": 52132,
+   "procs": 1,
+   "threads": 4,
+   "browser": "wisp",
+   "page": "app",
+   "run": 0
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.5863397286578577,
+   "wakeups_per_s": 88.95292908983095,
+   "pss_kib": 296017,
+   "anon_kib": 191921,
+   "procs": 14,
+   "threads": 149,
+   "browser": "chromium",
+   "page": "app",
+   "run": 0
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.00034998714449945446,
+   "wakeups_per_s": 0.04999816349992206,
+   "pss_kib": 78790,
+   "anon_kib": 52136,
+   "procs": 1,
+   "threads": 4,
+   "browser": "wisp",
+   "page": "app",
+   "run": 1
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.6195506308114882,
+   "wakeups_per_s": 89.65667755713558,
+   "pss_kib": 279788,
+   "anon_kib": 176231,
+   "procs": 14,
+   "threads": 150,
+   "browser": "chromium",
+   "page": "app",
+   "run": 1
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0005499802112171821,
+   "wakeups_per_s": 0.04999820101974384,
+   "pss_kib": 78672,
+   "anon_kib": 52140,
+   "procs": 1,
+   "threads": 4,
+   "browser": "wisp",
+   "page": "app",
+   "run": 2
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.5924107371818049,
+   "wakeups_per_s": 89.3563689962095,
+   "pss_kib": 261083,
+   "anon_kib": 158437,
+   "procs": 14,
+   "threads": 147,
+   "browser": "chromium",
+   "page": "app",
+   "run": 2
+  }
+ ]
+}

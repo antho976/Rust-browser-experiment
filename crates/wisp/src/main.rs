@@ -5,6 +5,7 @@ mod headless;
 mod page;
 #[cfg(feature = "profile")]
 mod profile;
+mod script;
 mod stats;
 mod text;
 mod window;
@@ -27,6 +28,8 @@ wisp [options] <url or file>
   --fullscreen          open the window fullscreen
   --scale <n>           device pixels per CSS pixel (default 1)
   --stats               print one line of JSON: phase times, memory, CPU
+  --scroll-frames <n>   after loading, paint <n> frames scrolling 15 px each and time them
+  --no-js               never run a page's scripts (also WISP_JS=0)
 ";
 
 fn main() -> ExitCode {
@@ -64,13 +67,18 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
     let (mut width, mut height, mut scale) = (1280u32, 800u32, 1.0f32);
     let (mut headless, mut full_page, mut screenshot, mut print_stats) = (false, None, None, false);
     let mut fullscreen = false;
+    let mut scroll_frames = 0;
     let mut target = None;
+    if std::env::var_os("WISP_JS").is_some_and(|v| v == "0") {
+        script::disable();
+    }
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => headless = true,
             "--stats" => print_stats = true,
             "--fullscreen" => fullscreen = true,
+            "--no-js" => script::disable(),
             "--full-page" => full_page = Some(8000),
             "--screenshot" => screenshot = Some(args.next().ok_or("--screenshot needs a path")?),
             "--size" => {
@@ -78,6 +86,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
                 let (w, h) = v.split_once('x').ok_or("--size needs <w>x<h>")?;
                 width = w.parse().map_err(|_| "--size: bad width")?;
                 height = h.parse().map_err(|_| "--size: bad height")?;
+            }
+            "--scroll-frames" => {
+                scroll_frames = args.next().and_then(|v| v.parse().ok()).ok_or("--scroll-frames needs a count")?;
             }
             "--scale" => {
                 scale = args.next().and_then(|v| v.parse().ok()).ok_or("--scale needs a number")?;
@@ -92,10 +103,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
 
     let target = target.ok_or("no url given")?;
     if !headless {
-        if full_page.is_some() || screenshot.is_some() || print_stats {
-            return Err("--screenshot, --full-page and --stats need --headless".into());
+        if full_page.is_some() || screenshot.is_some() || print_stats || scroll_frames > 0 {
+            return Err("--screenshot, --full-page, --stats and --scroll-frames need --headless".into());
         }
         return Ok(Mode::Window { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, fullscreen });
     }
-    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats }))
+    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats, scroll_frames }))
 }

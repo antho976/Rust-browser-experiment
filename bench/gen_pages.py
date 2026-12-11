@@ -7,7 +7,9 @@ site's content sits in the repo. Each one leans on a different part of the engin
   article  long text: headings, links, lists, code (text shaping and inline layout)
   table    a 2,000-row table (table layout, many small boxes)
   cards    600 flex/grid cards with inline SVG, borders and shadows (box layout and paint)
+  app      a page its script builds: fetch, state, innerHTML, events, a timer (JavaScript)
 """
+import json
 import random
 from pathlib import Path
 
@@ -119,13 +121,23 @@ h3 { margin: 0; font-size: 15px; }
     return "\n".join(out)
 
 
+def parts(rng):
+    """The data the script-driven page (`pages/app.html`) fetches: 400 rows."""
+    kinds = ["bolt", "gear", "panel", "valve", "sensor", "cable"]
+    return [{"id": i, "name": " ".join(rng.choice(WORDS) for _ in range(2)).title() + f" {i}",
+             "kind": rng.choice(kinds), "stock": rng.randint(0, 500), "price": rng.randint(50, 90000)}
+            for i in range(1, 401)]
+
+
 def main():
     out = Path(__file__).parent / "out" / "pages"
     out.mkdir(parents=True, exist_ok=True)
     for name, make in (("article", article), ("table", table), ("cards", cards)):
         (out / f"{name}.html").write_text(make(random.Random(f"wisp-{name}")), encoding="utf-8")
-    hello = Path(__file__).parent / "pages" / "hello.html"
-    (out / "hello.html").write_text(hello.read_text(encoding="utf-8"), encoding="utf-8")
+    static = Path(__file__).parent / "pages"
+    for name in ("hello.html", "app.html", "app.js"):
+        (out / name).write_text((static / name).read_text(encoding="utf-8"), encoding="utf-8")
+    (out / "app.json").write_text(json.dumps(parts(random.Random("wisp-app"))), encoding="utf-8")
     for f in sorted(out.glob("*.html")):
         print(f"{f.name:14} {f.stat().st_size / 1024:8.1f} KiB")
 

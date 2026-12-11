@@ -7,11 +7,12 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use blitz_dom::DocumentConfig;
-use blitz_html::HtmlDocument;
 use blitz_net::Provider;
 use blitz_traits::net::{NetHandler, NetProvider, NetWaker, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use url::Url;
+
+use crate::script::{self, PageDoc, Parsed, Ran};
 
 /// Milliseconds spent in each phase of a load.
 #[derive(Debug, Clone, Copy, Default)]
@@ -28,10 +29,13 @@ pub struct LoadTimes {
     pub passes: u32,
     /// Resources still outstanding when the wait gave up.
     pub unfinished: usize,
+    /// Fetching the scripts the page names, and running all of them. Zero for a static page.
+    pub script_fetch_ms: f64,
+    pub script: Ran,
 }
 
 pub struct Page {
-    pub document: HtmlDocument,
+    pub document: PageDoc,
     pub url: String,
     pub times: LoadTimes,
 }
@@ -62,6 +66,11 @@ impl Net {
         Self { runtime, provider, documents }
     }
 
+    /// What a script needs to make its own requests.
+    pub fn for_scripts(&self) -> (tokio::runtime::Handle, Arc<Provider>) {
+        (self.runtime.handle().clone(), Arc::clone(&self.provider))
+    }
+
     /// The provider to hand a document for its stylesheets, images and fonts.
     pub fn for_documents(&self) -> Arc<dyn NetProvider> {
         Arc::clone(&self.documents) as _
@@ -90,6 +99,9 @@ pub struct Loader {
 
 /// How long a load waits on sub-resources before it lays out what it has.
 const RESOURCE_BUDGET: Duration = Duration::from_secs(20);
+/// A headless load runs the timers a page sets for up to this far ahead, then stops: enough for
+/// a page that builds itself in a `setTimeout`, not an invitation to run its clock forever.
+const TIMER_HORIZON: Duration = Duration::from_millis(250);
 
 impl Loader {
     pub fn new() -> Self {
@@ -110,10 +122,19 @@ impl Loader {
             .block_on(self.net.provider.fetch_async(Request::get(url.clone())))
             .map_err(|e| format!("{url}: {e}"))?;
         times.fetch_ms = ms(t);
+        // The #fragment never reaches a server; the page's scripts and its scroll position
+        // still need it.
+        let final_url = match (Url::parse(&final_url), url.fragment()) {
+            (Ok(mut landed), Some(fragment)) if landed.fragment().is_none() => {
+                landed.set_fragment(Some(fragment));
+                landed.to_string()
+            }
+            _ => final_url,
+        };
 
         let t = Instant::now();
         let html = crate::text::decode(&body);
-        let mut document = HtmlDocument::from_markup(
+        let parsed = script::parse(
             &html,
             DocumentConfig {
                 base_url: Some(final_url.clone()),
@@ -126,14 +147,41 @@ impl Loader {
         drop(body);
         times.parse_ms = ms(t);
 
+        let mut document = match parsed {
+            Parsed::Ready(document) => document,
+            Parsed::Scripted(scripted) => {
+                let t = Instant::now();
+                let fetches: Vec<_> = scripted
+                    .wanted
+                    .iter()
+                    .map(|url| self.net.runtime.spawn(script::fetch_source(Arc::clone(&self.net.provider), url.clone())))
+                    .collect();
+                let sources = self.net.runtime.block_on(async {
+                    let mut sources = std::collections::HashMap::new();
+                    for fetch in fetches {
+                        if let Ok(Some((url, text))) = fetch.await {
+                            sources.insert(url, text);
+                        }
+                    }
+                    sources
+                });
+                times.script_fetch_ms = ms(t);
+                let (document, ran) = scripted.run(sources, self.net.for_scripts());
+                times.script = ran;
+                document
+            }
+        };
+
         // Resolve once so the document asks for what it needs, then sleep until something lands:
         // a load must not spin a core while it waits on the network.
         let t = Instant::now();
         let deadline = t + RESOURCE_BUDGET;
         loop {
-            document.resolve_at_time_origin();
+            document.poll();
+            document.inner_mut().resolve_at_time_origin();
             times.passes += 1;
-            if self.net.provider.is_empty() {
+            let timer = document.next_timer().filter(|_| t.elapsed() < TIMER_HORIZON);
+            if self.net.provider.is_empty() && timer.is_none() {
                 break;
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -141,14 +189,14 @@ impl Loader {
                 times.unfinished = self.net.provider.count();
                 break;
             }
-            let _ = self.woken.recv_timeout(left);
+            let _ = self.woken.recv_timeout(timer.map_or(left, |timer| timer.min(left)));
             // Several resources often land together; take them in one pass.
             while self.woken.try_recv().is_ok() {}
         }
         times.resources_ms = ms(t);
 
         let t = Instant::now();
-        document.resolve_at_time_origin();
+        document.inner_mut().resolve_at_time_origin();
         times.layout_ms = ms(t);
 
         Ok(Page { document, url: final_url, times })

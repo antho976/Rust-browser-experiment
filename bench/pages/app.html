@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Parts (loading)</title>
+<style>
+  body { font: 14px/1.45 sans-serif; margin: 0; color: #1c1e21; background: #f6f7f9; }
+  header { display: flex; align-items: center; gap: 1em; padding: 0.8em 1.5em; background: #fff; border-bottom: 1px solid #ddd; }
+  header h1 { font-size: 1.2em; margin: 0; }
+  nav { display: flex; gap: 0.3em; margin-left: auto; }
+  nav a { padding: 0.3em 0.8em; border-radius: 6px; color: #1c1e21; text-decoration: none; }
+  nav a.on { background: #1c1e21; color: #fff; }
+  main { max-width: 60em; margin: 0 auto; padding: 1.2em 1.5em; }
+  #filter { width: 18em; padding: 0.4em 0.6em; border: 1px solid #bbb; border-radius: 6px; font: inherit; }
+  #status { color: #666; margin-left: 1em; }
+  table { border-collapse: collapse; width: 100%; margin-top: 1em; background: #fff; }
+  th, td { border-bottom: 1px solid #e3e5e8; padding: 6px 10px; text-align: left; }
+  th { cursor: pointer; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .tag { display: inline-block; padding: 0 0.5em; border-radius: 99px; background: #e7f0ff; color: #174ea6; }
+  .bar { height: 8px; background: #5b9cf5; border-radius: 4px; }
+  dl { display: grid; grid-template-columns: 12em 1fr; gap: 0.4em 1em; background: #fff; padding: 1em; }
+  dt { color: #666; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Parts</h1>
+  <nav id="nav"><a href="#list" data-view="list">List</a><a href="#totals" data-view="totals">Totals</a><a href="#about" data-view="about">About</a></nav>
+</header>
+<main id="view"><p>This page is built by its script. Without one, this line is all there is.</p></main>
+<script src="app.js"></script>
+</body>
+</html>

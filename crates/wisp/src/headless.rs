@@ -5,7 +5,7 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::time::Instant;
 
-use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
+use anyrender::{AntiAliasing, ImageRenderer as _, PaintScene as _};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::BaseDocument;
 use blitz_dom::util::Color;
@@ -26,6 +26,8 @@ pub struct Options {
     pub full_page: Option<u32>,
     pub screenshot: Option<String>,
     pub print_stats: bool,
+    /// Paint this many more frames, scrolling between them, and report what a frame costs.
+    pub scroll_frames: u32,
 }
 
 pub fn run(opts: Options) -> Result<(), String> {
@@ -33,7 +35,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let loader = Loader::new();
     let mut page = loader.load(&opts.url, page::viewport(opts.width, opts.height, opts.scale))?;
 
-    let doc_height = page.document.as_ref().root_element().final_layout().size.height;
+    let doc_height = page.document.inner().root_element().final_layout().size.height;
     let paint_height = match opts.full_page {
         Some(cap) => (doc_height.ceil() as u32).clamp(opts.height, cap),
         None => opts.height,
@@ -43,7 +45,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let px_h = (paint_height as f64 * scale) as u32;
 
     let t = Instant::now();
-    let buffer = paint(page.document.as_mut(), px_w, px_h, scale);
+    let buffer = paint(&mut page.document.inner_mut(), px_w, px_h, scale);
     let paint_ms = t.elapsed().as_secs_f64() * 1000.0;
     let total_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -54,6 +56,10 @@ pub fn run(opts: Options) -> Result<(), String> {
         write_png(Path::new(path), &buffer, px_w, px_h)?;
     }
 
+    if opts.scroll_frames > 0 {
+        scroll_frames(&mut page.document.inner_mut(), px_w, px_h, scale, opts.scroll_frames);
+    }
+
     if opts.print_stats {
         let t = page.times;
         println!(
@@ -62,20 +68,82 @@ pub fn run(opts: Options) -> Result<(), String> {
                 "\"layout_ms\":{:.1},\"paint_ms\":{:.1},\"total_ms\":{:.1},\"passes\":{},",
                 "\"unfinished\":{},\"doc_height\":{:.0},\"painted\":[{},{}],",
                 "\"peak_rss_kib\":{},\"rss_kib\":{},\"pss_kib\":{},\"user_ms\":{},\"sys_ms\":{},",
-                "\"threads\":{}}}"
+                "\"threads\":{},\"scripts\":{},\"script_fetch_ms\":{:.1},\"script_ms\":{:.1},\"js_errors\":{}}}"
             ),
             page.url, t.fetch_ms, t.parse_ms, t.resources_ms, t.layout_ms, paint_ms, total_ms,
             t.passes, t.unfinished, doc_height, px_w, px_h,
             usage.peak_rss_kib, usage.rss_kib, usage.pss_kib, usage.user_ms, usage.sys_ms,
-            usage.threads,
+            usage.threads, t.script.external, t.script_fetch_ms, t.script.ms, t.script.errors,
         );
     }
     Ok(())
 }
 
+/// What the window does for each frame of a scroll, without the window: move the page 15 px,
+/// rebuild the scene, rasterise it. Down for three seconds' worth of frames, then back up.
+fn scroll_frames(document: &mut BaseDocument, width: u32, height: u32, scale: f64, frames: u32) {
+    let mut renderer = renderer(width, height);
+    let mut buffer = vec![0u8; (width * height * 4) as usize];
+    let (mut scene_ms, mut frame_ms) = (Vec::new(), Vec::new());
+    let cpu_before = stats::usage();
+    for frame in 0..frames {
+        let began = Instant::now();
+        let down = (frame / 180) % 2 == 0;
+        document.scroll_viewport_by(0.0, if down { -15.0 } else { 15.0 });
+        document.resolve_at_frame_time();
+        let mut scene = 0.0;
+        renderer.reset();
+        renderer.render(
+            |painter| {
+                let t = Instant::now();
+                painter.fill(
+                    Fill::NonZero,
+                    Default::default(),
+                    Color::WHITE,
+                    Default::default(),
+                    &Rect::new(0.0, 0.0, width as f64, height as f64),
+                    AntiAliasing::Enabled,
+                );
+                paint_scene(painter, document, scale, width, height, 0, 0);
+                scene = t.elapsed().as_secs_f64() * 1e3;
+            },
+            &mut buffer,
+        );
+        scene_ms.push(scene);
+        frame_ms.push(began.elapsed().as_secs_f64() * 1e3);
+    }
+    let cpu = stats::usage();
+    let at = |values: &mut Vec<f64>, q: f64| {
+        values.sort_by(f64::total_cmp);
+        values[((values.len() as f64 * q) as usize).min(values.len() - 1)]
+    };
+    println!(
+        "{{\"scroll_frames\":{},\"frame_p50_ms\":{:.2},\"frame_p95_ms\":{:.2},\"frame_max_ms\":{:.2},\"scene_p50_ms\":{:.2},\"cpu_ms_per_frame\":{:.2},\"scrolled_to\":{:.0}}}",
+        frames,
+        at(&mut frame_ms, 0.5),
+        at(&mut frame_ms, 0.95),
+        at(&mut frame_ms, 1.0),
+        at(&mut scene_ms, 0.5),
+        ((cpu.user_ms + cpu.sys_ms) - (cpu_before.user_ms + cpu_before.sys_ms)) as f64 / frames as f64,
+        document.viewport_scroll().y,
+    );
+}
+
+/// The rasteriser, as the window and every measurement use it.
+///
+/// Letters are drawn once into an atlas and copied from it afterwards. Without that, each one
+/// is filled from its outline again in every frame, which was four fifths of a scroll frame
+/// (`docs/perf/SCROLL-2026-12-10.md`). `WISP_GLYPH_CACHE=0` turns it off, to measure against.
+pub fn renderer(width: u32, height: u32) -> VelloCpuImageRenderer {
+    let mut renderer = VelloCpuImageRenderer::new(width, height);
+    renderer.set_glyph_caching(std::env::var_os("WISP_GLYPH_CACHE").is_none_or(|v| v != "0"));
+    renderer
+}
+
 /// Paint a document's first `width` x `height` device pixels over white, as RGBA.
 fn paint(document: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Vec<u8> {
-    render_to_buffer::<VelloCpuImageRenderer, _>(
+    let mut buffer = Vec::new();
+    renderer(width, height).render_to_vec(
         |scene| {
             scene.fill(
                 Fill::NonZero,
@@ -87,9 +155,9 @@ fn paint(document: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Ve
             );
             paint_scene(scene, document, scale, width, height, 0, 0);
         },
-        width,
-        height,
-    )
+        &mut buffer,
+    );
+    buffer
 }
 
 /// Paint a document and write it as a PNG.
