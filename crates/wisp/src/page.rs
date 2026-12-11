@@ -156,6 +156,7 @@ impl Loader {
                 base_url: Some(final_url.clone()),
                 net_provider: Some(self.net.for_documents()),
                 viewport: Some(viewport),
+                font_ctx: crate::fonts::for_document(),
                 ..Default::default()
             },
         );

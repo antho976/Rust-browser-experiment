@@ -28,6 +28,8 @@ pub struct Options {
     pub print_stats: bool,
     /// Paint this many more frames, scrolling between them, and report what a frame costs.
     pub scroll_frames: u32,
+    /// Load the page this many times, keeping every one, and measure the last.
+    pub loads: u32,
     /// An expression to evaluate in the loaded page and print: for finding out what a page's
     /// scripts see.
     pub eval: Option<String>,
@@ -37,9 +39,17 @@ pub struct Options {
 }
 
 pub fn run(opts: Options) -> Result<(), String> {
-    let start = Instant::now();
+    let mut start = Instant::now();
     let loader = Loader::new(opts.cache.clone());
-    let mut page = loader.load(&opts.url, page::viewport(opts.width, opts.height, opts.scale))?;
+    let viewport = || page::viewport(opts.width, opts.height, opts.scale);
+    // Earlier loads stay alive, as the pages in other tabs do. The one measured is the last:
+    // with more than one, its time no longer includes starting the process.
+    let mut earlier = Vec::new();
+    for _ in 1..opts.loads {
+        earlier.push(loader.load(&opts.url, viewport())?);
+        start = Instant::now();
+    }
+    let mut page = loader.load(&opts.url, viewport())?;
 
     let doc_height = page.document.inner().root_element().final_layout().size.height;
     let paint_height = match opts.full_page {

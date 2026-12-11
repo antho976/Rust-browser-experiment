@@ -26,9 +26,13 @@ use blitz_traits::shell::Viewport;
 use blitz_traits::time::Timestamp;
 use keyboard_types::{Key, Modifiers, NamedKey};
 use url::Url;
+use anyrender::WindowRenderer as _;
+use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::ActiveEventLoop;
 use winit::monitor::Fullscreen;
-use winit::window::WindowAttributes;
+use winit::window::{WindowAttributes, WindowId};
 
 use crate::page::Net;
 use crate::find::Match;
@@ -52,7 +56,59 @@ pub fn run(start: Url, width: u32, height: u32, fullscreen: bool, cache: Option<
         VelloCpuWindowRenderer::with_renderer(crate::headless::renderer(0, 0)),
         attributes,
     ));
-    event_loop.run_app(Box::new(app)).map_err(|e| e.to_string())
+    event_loop.run_app(Box::new(Paced(app))).map_err(|e| e.to_string())
+}
+
+/// The shell's application, with painting kept to the screen's pace.
+///
+/// The shell paints as soon as anything asks for a redraw, and nothing in it ever waits for
+/// the screen: a wheel sending 60 events a second, with the pointer's own events between them,
+/// got 77 to 91 frames painted a second on a 60 Hz output, and an animation would have been
+/// painted as fast as the CPU could paint. On Wayland, telling winit that a frame is about to
+/// be shown makes it hold the next redraw until the compositor says the last one was: one
+/// paint per refresh at most, and none while the window is out of sight. Elsewhere the call
+/// does nothing (`docs/perf/PACING-2026-12-10.md`).
+struct Paced(BlitzApplication<VelloCpuWindowRenderer>);
+
+impl ApplicationHandler for Paced {
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.0.can_create_surfaces(event_loop);
+    }
+
+    fn destroy_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.0.destroy_surfaces(event_loop);
+    }
+
+    fn resumed(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.0.resumed(event_loop);
+    }
+
+    fn suspended(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.0.suspended(event_loop);
+    }
+
+    fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(view) = self.0.windows.get(&window_id)
+            // Only when this redraw will put a frame on screen: the compositor answers a
+            // frame that is shown, and a wait for one that never is would never end. These
+            // are the shell's own conditions for painting.
+            && view.renderer.is_active()
+            && view.is_visible
+            && !view.doc.inner().has_pending_critical_resources()
+        {
+            view.window.pre_present_notify();
+        }
+        self.0.window_event(event_loop, window_id, event);
+    }
+
+    fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.0.proxy_wake_up(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        self.0.about_to_wait(event_loop);
+    }
 }
 
 /// Something the toolbar, the keyboard or the page asked for.
@@ -251,7 +307,11 @@ const RESTORE_TRIES: u8 = 40;
 impl Browser {
     fn new(net: Net, start: Url) -> Self {
         let mut chrome: BaseDocument =
-            HtmlDocument::from_markup(include_str!("chrome.html"), DocumentConfig::default()).into();
+            HtmlDocument::from_markup(
+                include_str!("chrome.html"),
+                DocumentConfig { font_ctx: crate::fonts::for_document(), ..Default::default() },
+            )
+            .into();
         let id = |name: &str| chrome.get_element_by_id(name).expect("chrome.html has this id");
         let (reload, find_count_holder) = (id("reload"), id("findcount"));
         let mut ids = Ids {
@@ -420,6 +480,7 @@ impl Browser {
             &error_page_titled("This page crashed", &address, "Something in it broke the engine. Reload to try again."),
             DocumentConfig {
                 shell_provider: Some(Arc::clone(&self.chrome.shell_provider)),
+                font_ctx: crate::fonts::for_document(),
                 ..Default::default()
             },
         );
@@ -526,6 +587,7 @@ impl Browser {
                 net_provider: Some(self.net.for_documents()),
                 navigation_provider: Some(Arc::clone(&self.tabs[index].links) as _),
                 shell_provider: Some(Arc::clone(&self.chrome.shell_provider)),
+                font_ctx: crate::fonts::for_document(),
                 ..Default::default()
             },
         );

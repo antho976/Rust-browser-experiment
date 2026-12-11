@@ -2,6 +2,7 @@
 
 mod address;
 mod find;
+mod fonts;
 mod headless;
 mod page;
 #[cfg(feature = "profile")]
@@ -60,6 +61,8 @@ wisp [options] <url or file>
   --scale <n>           device pixels per CSS pixel (default 1)
   --stats               print one line of JSON: phase times, memory, CPU
   --scroll-frames <n>   after loading, paint <n> frames scrolling 15 px each and time them
+  --loads <n>           load the page <n> times, keeping each as a tab would, and report the
+                        last: what one more page costs a browser that is already running
   --no-js               never run a page's scripts (also WISP_JS=0)
   --eval <js>           after loading, print the value of this expression in the page
   --cache-dir <dir>     keep what servers send here (the window's default is ~/.cache/wisp/http;
@@ -103,6 +106,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
     let (mut headless, mut full_page, mut screenshot, mut print_stats) = (false, None, None, false);
     let mut fullscreen = false;
     let mut scroll_frames = 0;
+    let mut loads = 1;
     let mut eval = None;
     let mut cache_dir: Option<std::path::PathBuf> = None;
     let mut no_cache = std::env::var_os("WISP_CACHE").is_some_and(|v| v == "0");
@@ -128,6 +132,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
             "--scroll-frames" => {
                 scroll_frames = args.next().and_then(|v| v.parse().ok()).ok_or("--scroll-frames needs a count")?;
             }
+            "--loads" => {
+                loads = args.next().and_then(|v| v.parse().ok()).filter(|n| *n > 0).ok_or("--loads needs a count")?;
+            }
             "--cache-dir" => cache_dir = Some(args.next().ok_or("--cache-dir needs a folder")?.into()),
             "--no-cache" => no_cache = true,
             "--eval" => eval = Some(args.next().ok_or("--eval needs an expression")?),
@@ -144,11 +151,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
 
     let target = target.ok_or("no url given")?;
     if !headless {
-        if full_page.is_some() || screenshot.is_some() || print_stats || scroll_frames > 0 || eval.is_some() {
-            return Err("--screenshot, --full-page, --stats, --scroll-frames and --eval need --headless".into());
+        if full_page.is_some() || screenshot.is_some() || print_stats || scroll_frames > 0 || eval.is_some() || loads > 1 {
+            return Err("--screenshot, --full-page, --stats, --scroll-frames, --loads and --eval need --headless".into());
         }
         let cache = if no_cache { None } else { cache_dir.or_else(page::default_cache_dir) };
         return Ok(Mode::Window { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, fullscreen, cache });
     }
-    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats, scroll_frames, eval, cache: cache_dir.filter(|_| !no_cache) }))
+    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats, scroll_frames, loads, eval, cache: cache_dir.filter(|_| !no_cache) }))
 }
