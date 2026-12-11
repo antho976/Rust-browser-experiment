@@ -13,8 +13,16 @@ use super::element::{read_attr, write_attr};
 use super::{define_accessor, dom_ctx, js_str, this_node_id, to_rust_string};
 use crate::state::DomCtx;
 
-pub(crate) fn init_hyperlink_accessors(proto: &JsObject, context: &mut Context) {
+/// wisp: onto the prototype of the element named `tag`, where that element has them:
+/// upstream gave every element all eleven.
+pub(crate) fn init_hyperlink_accessors(tag: &str, proto: &JsObject, context: &mut Context) {
+    if !matches!(tag, "a" | "area" | "link" | "base") {
+        return;
+    }
     define_accessor(proto, "href", Some(get_href), Some(set_href), context);
+    if !matches!(tag, "a" | "area") {
+        return;
+    }
     macro_rules! component {
         ($name:literal, $get:ident, $set:ident, $component:expr) => {
             fn $get(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

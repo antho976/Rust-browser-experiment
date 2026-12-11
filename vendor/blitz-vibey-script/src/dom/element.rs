@@ -33,13 +33,6 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
     );
     define_accessor(
         proto,
-        "media",
-        Some(attributes::get_media),
-        Some(attributes::set_media),
-        context,
-    );
-    define_accessor(
-        proto,
         "className",
         Some(attributes::get_class_name),
         Some(attributes::set_class_name),
@@ -47,79 +40,9 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
     );
     define_accessor(
         proto,
-        "value",
-        Some(form_controls::get_value),
-        Some(form_controls::set_value),
-        context,
-    );
-    define_accessor(
-        proto,
-        "checked",
-        Some(form_controls::get_checked),
-        Some(form_controls::set_checked),
-        context,
-    );
-    define_accessor(
-        proto,
-        "disabled",
-        Some(attributes::get_disabled),
-        Some(attributes::set_disabled),
-        context,
-    );
-    define_accessor(
-        proto,
         "hidden",
         Some(attributes::get_hidden),
         Some(attributes::set_hidden),
-        context,
-    );
-    define_accessor(
-        proto,
-        "width",
-        Some(attributes::get_width),
-        Some(attributes::set_width),
-        context,
-    );
-    define_accessor(
-        proto,
-        "height",
-        Some(attributes::get_height),
-        Some(attributes::set_height),
-        context,
-    );
-    define_accessor(
-        proto,
-        "selectionStart",
-        Some(form_controls::get_selection_start),
-        Some(form_controls::set_selection_start),
-        context,
-    );
-    define_accessor(
-        proto,
-        "selectionEnd",
-        Some(form_controls::get_selection_end),
-        Some(form_controls::set_selection_end),
-        context,
-    );
-    define_method(
-        proto,
-        "setSelectionRange",
-        2,
-        form_controls::set_selection_range,
-        context,
-    );
-    define_accessor(
-        proto,
-        "placeholder",
-        Some(form_controls::get_placeholder),
-        Some(form_controls::set_placeholder),
-        context,
-    );
-    define_accessor(
-        proto,
-        "type",
-        Some(form_controls::get_type),
-        Some(form_controls::set_type),
         context,
     );
     define_accessor(
@@ -137,7 +60,6 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         Some(super::style::set_css_text),
         context,
     );
-    define_accessor(proto, "sheet", Some(markup::get_sheet), None, context);
     define_accessor(
         proto,
         "innerHTML",
@@ -168,7 +90,6 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         None,
         context,
     );
-    define_accessor(proto, "content", Some(markup::get_content), None, context);
     define_accessor(proto, "children", Some(children), None, context);
     define_accessor(
         proto,
@@ -395,6 +316,117 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         selectors::get_elements_by_class_name,
         context,
     );
+}
+
+/// wisp: what the element named `tag` has of its own, onto the prototype made for that tag
+/// (`dom::tag_proto`). Upstream defined all of this on every element.
+pub(crate) fn init_tag_proto(tag: &str, proto: &JsObject, context: &mut Context) {
+    reflect::install_for(tag, proto, context);
+    if reflect::has("link source style", tag) {
+        define_accessor(
+            proto,
+            "media",
+            Some(attributes::get_media),
+            Some(attributes::set_media),
+            context,
+        );
+    }
+    if reflect::has("button data input li meter option output param progress select textarea", tag) {
+        define_accessor(
+            proto,
+            "value",
+            Some(form_controls::get_value),
+            Some(form_controls::set_value),
+            context,
+        );
+    }
+    if reflect::has("input", tag) {
+        define_accessor(
+            proto,
+            "checked",
+            Some(form_controls::get_checked),
+            Some(form_controls::set_checked),
+            context,
+        );
+    }
+    if reflect::has("button fieldset input link optgroup option select style textarea", tag) {
+        define_accessor(
+            proto,
+            "disabled",
+            Some(attributes::get_disabled),
+            Some(attributes::set_disabled),
+            context,
+        );
+    }
+    if reflect::has("canvas embed iframe img input object source video", tag) {
+        define_accessor(
+            proto,
+            "width",
+            Some(attributes::get_width),
+            Some(attributes::set_width),
+            context,
+        );
+    }
+    if reflect::has("canvas embed iframe img input object source video", tag) {
+        define_accessor(
+            proto,
+            "height",
+            Some(attributes::get_height),
+            Some(attributes::set_height),
+            context,
+        );
+    }
+    if reflect::has("input textarea", tag) {
+        define_accessor(
+            proto,
+            "selectionStart",
+            Some(form_controls::get_selection_start),
+            Some(form_controls::set_selection_start),
+            context,
+        );
+    }
+    if reflect::has("input textarea", tag) {
+        define_accessor(
+            proto,
+            "selectionEnd",
+            Some(form_controls::get_selection_end),
+            Some(form_controls::set_selection_end),
+            context,
+        );
+    }
+    if reflect::has("input textarea", tag) {
+        define_accessor(
+            proto,
+            "placeholder",
+            Some(form_controls::get_placeholder),
+            Some(form_controls::set_placeholder),
+            context,
+        );
+    }
+    if reflect::has("a area button embed fieldset input link object ol output script select source style textarea ul", tag) {
+        define_accessor(
+            proto,
+            "type",
+            Some(form_controls::get_type),
+            Some(form_controls::set_type),
+            context,
+        );
+    }
+    if reflect::has("input textarea", tag) {
+        define_method(
+            proto,
+            "setSelectionRange",
+            2,
+            form_controls::set_selection_range,
+            context,
+        );
+    }
+    if reflect::has("link style", tag) {
+        define_accessor(proto, "sheet", Some(markup::get_sheet), None, context);
+    }
+    if reflect::has("template", tag) {
+        define_accessor(proto, "content", Some(markup::get_content), None, context);
+    }
 }
 
 // === Basic element info ===

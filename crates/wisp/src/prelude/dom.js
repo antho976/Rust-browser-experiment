@@ -66,7 +66,19 @@
   const whole = {
     get implementation() { return { hasFeature: () => true, createHTMLDocument: standIn }; },
   };
+  // `new Audio()` is an `<audio>` that is not in the page. Nothing plays yet: it can be asked
+  // to, and says it cannot.
+  const Audio = function Audio(src) {
+    const audio = document.createElement("audio");
+    audio.setAttribute("preload", "auto");
+    if (src !== undefined) audio.setAttribute("src", String(src));
+    return Object.assign(audio, {
+      load() {}, pause() {}, canPlayType() { return ""; },
+      play() { return Promise.reject(new DOMException("No sound plays yet", "NotSupportedError")); },
+    });
+  };
   return {
+    Audio,
     element: Object.getOwnPropertyDescriptors(element),
     node: Object.getOwnPropertyDescriptors(node),
     document: Object.getOwnPropertyDescriptors(whole),

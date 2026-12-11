@@ -103,7 +103,7 @@
   onDemand("observers", ["IntersectionObserver", "ResizeObserver", "PerformanceObserver"]);
   onDemand("reactions", ["customElements", "CustomElementRegistry", "MutationObserver"]);
   // `HTMLElement` is what a custom element's class extends: making one is the registry's
-  // work. It shares the prototype every element has, as the bindings' own did.
+  // work. Its prototype is the one every element has.
   {
     const html = function HTMLElement() { return part("reactions").construct(new.target); };
     html.prototype = Element.prototype;
@@ -138,6 +138,7 @@
     "ClipboardEvent StorageEvent ToggleEvent").split(" "));
   members(Document.prototype, "page", "document", "cookie");
   members(Document.prototype, "dom", "document", "implementation");
+  onDemand("dom", ["Audio"]);
   onDemand("range", ["Range"]);
   members(Document.prototype, "range", "document", "createRange");
   members(Element.prototype, "dom", "element", "insertAdjacentHTML insertAdjacentElement insertAdjacentText");
@@ -274,14 +275,9 @@
   // Small element members the bindings lack. (Attributes as properties, `script.src` and the
   // like, are native: vendor/blitz-vibey-script/src/dom/element/reflect.rs.)
   {
-    const proto = Element.prototype;
-    add(proto, {
-      get text() { return this.textContent; },
-      set text(value) { this.textContent = value; },
-      get currentSrc() { return this.src; },
-      get complete() { return true; },
-      get naturalWidth() { return this.width; },
-      get naturalHeight() { return this.height; },
+    // Only what every element has: what belongs to particular elements (`script.text`,
+    // `img.complete`) is native too, on the prototype of that element.
+    add(Element.prototype, {
       get isContentEditable() { return false; },
       get contentEditable() { return this.getAttribute("contenteditable") ?? "inherit"; },
       set contentEditable(value) { this.setAttribute("contenteditable", value); },

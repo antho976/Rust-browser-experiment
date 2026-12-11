@@ -28,7 +28,23 @@ pub(super) fn get_type(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let _ = args;
-    attr_getter("type", this, context)
+    // wisp: a control's kind when the attribute does not say: an input is a text field, a
+    // button submits. Upstream answered "" for both, and `input.type === "text"` is asked.
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    if let Some(said) = read_attr(&ctx, node_id, "type") {
+        let said = said.to_ascii_lowercase();
+        return Ok(js_str(&said));
+    }
+    let doc = ctx.doc.borrow();
+    let name = doc.get_node(node_id).and_then(|node| node.element_data()).map(|element| &*element.name.local);
+    Ok(js_str(match name {
+        Some("input") => "text",
+        Some("button") => "submit",
+        Some("select") => "select-one",
+        Some("textarea") => "textarea",
+        _ => "",
+    }))
 }
 pub(super) fn set_type(
     this: &JsValue,

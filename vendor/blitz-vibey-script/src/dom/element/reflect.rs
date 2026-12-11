@@ -2,8 +2,14 @@
 //!
 //! Upstream gives an element `id`, `className`, `href`, `value` and a handful more; every
 //! other one read as `undefined`, and the first `script.src.indexOf(...)` on a page ended its
-//! script. All elements share one prototype here, so each of these is on every element:
-//! `div.src` is `""` where a browser says `undefined`.
+//! script.
+//!
+//! Each is on the elements HTML gives it to and no other (`install_for`), and the few every
+//! element has are on the prototype they all share (`install`). They were all on every
+//! element at first, and that is not a harmless excess: `"data" in element` is how a page's
+//! sanitizer tells a property of the browser's from one of the page's own (YouTube's does,
+//! on an element of a made-up name), and an element that keeps its content in `this.data`
+//! must not have it written into an attribute.
 //!
 //! Native, one function pair per property, because the same table written in the page's own
 //! language cost 0.7 MiB and 1.5 ms on every scripted page (docs/perf/SITES-2026-12-11.md).
@@ -98,63 +104,138 @@ fn set_tab_index(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
 }
 
 macro_rules! reflect {
-    ($proto:ident, $context:ident, $get:ident, $set:ident, [$($property:literal => $attribute:literal),* $(,)?]) => {$({
+    ($tag:ident, $proto:ident, $context:ident, $get:ident, $set:ident, [$($property:literal => $attribute:literal, $tags:literal);* $(;)?]) => {$({
         fn get(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
             $get($attribute, this, context)
         }
         fn set(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
             $set($attribute, this, args, context)
         }
-        define_accessor($proto, $property, Some(get), Some(set), $context);
+        if has($tags, $tag) {
+            define_accessor($proto, $property, Some(get), Some(set), $context);
+        }
     })*};
 }
 
 macro_rules! reflect_number {
-    ($proto:ident, $context:ident, [$($property:literal => $attribute:literal, $fallback:literal);* $(;)?]) => {$({
+    ($tag:ident, $proto:ident, $context:ident, [$($property:literal => $attribute:literal, $fallback:literal, $tags:literal);* $(;)?]) => {$({
         fn get(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
             number_getter($attribute, $fallback, this, context)
         }
         fn set(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
             number_setter($attribute, this, args, context)
         }
-        define_accessor($proto, $property, Some(get), Some(set), $context);
+        if has($tags, $tag) {
+            define_accessor($proto, $property, Some(get), Some(set), $context);
+        }
     })*};
 }
 
+/// Whether `tag` is one of the names in `tags`, which are separated by spaces. `*` is every
+/// element.
+pub(in crate::dom) fn has(tags: &str, tag: &str) -> bool {
+    tags.split(' ').any(|name| name == tag)
+}
+
+/// What every element has, on the prototype they share.
 pub(super) fn install(proto: &JsObject, context: &mut Context) {
-    reflect!(proto, context, attr_getter, attr_setter, [
-        "title" => "title", "lang" => "lang", "dir" => "dir", "slot" => "slot", "name" => "name",
-        "target" => "target", "rel" => "rel", "alt" => "alt", "as" => "as", "integrity" => "integrity",
-        "referrerPolicy" => "referrerpolicy", "loading" => "loading", "decoding" => "decoding",
-        "srcset" => "srcset", "sizes" => "sizes", "method" => "method", "enctype" => "enctype",
-        "autocomplete" => "autocomplete", "pattern" => "pattern", "min" => "min", "max" => "max",
-        "step" => "step", "accept" => "accept", "wrap" => "wrap", "label" => "label", "scope" => "scope",
-        "abbr" => "abbr", "content" => "content", "httpEquiv" => "http-equiv", "nonce" => "nonce",
-        "role" => "role", "download" => "download", "hreflang" => "hreflang", "coords" => "coords",
-        "shape" => "shape", "useMap" => "usemap", "srcdoc" => "srcdoc", "sandbox" => "sandbox",
-        "allow" => "allow", "htmlFor" => "for", "kind" => "kind", "srclang" => "srclang",
-        "inputMode" => "inputmode", "enterKeyHint" => "enterkeyhint", "accessKey" => "accesskey",
-        "charset" => "charset", "align" => "align", "rev" => "rev", "defaultValue" => "value",
+    let tag = "*";
+    reflect!(tag, proto, context, attr_getter, attr_setter, [
+        "title" => "title", "*"; "lang" => "lang", "*"; "dir" => "dir", "*"; "slot" => "slot", "*";
+        "nonce" => "nonce", "*"; "role" => "role", "*"; "inputMode" => "inputmode", "*";
+        "enterKeyHint" => "enterkeyhint", "*"; "accessKey" => "accesskey", "*";
     ]);
-    reflect!(proto, context, url_getter, attr_setter, [
-        "src" => "src", "action" => "action", "poster" => "poster", "cite" => "cite", "data" => "data",
-        "formAction" => "formaction", "longDesc" => "longdesc",
-    ]);
-    reflect!(proto, context, maybe_getter, maybe_setter, [
-        "crossOrigin" => "crossorigin", "fetchPriority" => "fetchpriority",
-    ]);
-    reflect!(proto, context, flag_getter, flag_setter, [
-        "async" => "async", "defer" => "defer", "noModule" => "nomodule", "required" => "required",
-        "readOnly" => "readonly", "multiple" => "multiple", "open" => "open", "controls" => "controls",
-        "loop" => "loop", "muted" => "muted", "autoplay" => "autoplay", "playsInline" => "playsinline",
-        "allowFullscreen" => "allowfullscreen", "inert" => "inert", "noValidate" => "novalidate",
-        "formNoValidate" => "formnovalidate", "default" => "default", "reversed" => "reversed",
-        "isMap" => "ismap", "selected" => "selected", "defaultChecked" => "checked",
-    ]);
-    reflect_number!(proto, context, [
-        "maxLength" => "maxlength", -1; "minLength" => "minlength", -1; "colSpan" => "colspan", 1;
-        "rowSpan" => "rowspan", 1; "span" => "span", 1; "start" => "start", 1; "cols" => "cols", 20;
-        "rows" => "rows", 2; "size" => "size", 0;
-    ]);
+    reflect!(tag, proto, context, flag_getter, flag_setter, ["inert" => "inert", "*"]);
     define_accessor(proto, "tabIndex", Some(tab_index), Some(set_tab_index), context);
+}
+
+/// An image is always "complete": nothing here waits on one from script.
+fn always(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(true.into())
+}
+
+/// What the element named `tag` has of its own, onto `proto`. The lists are HTML's.
+pub(super) fn install_for(tag: &str, proto: &JsObject, context: &mut Context) {
+    reflect!(tag, proto, context, attr_getter, attr_setter, [
+        "name" => "name", "a button details embed fieldset form iframe img input map meta object output param select slot textarea";
+        "target" => "target", "a area base form link";
+        "rel" => "rel", "a area form link";
+        "alt" => "alt", "area img input";
+        "as" => "as", "link";
+        "integrity" => "integrity", "link script";
+        "referrerPolicy" => "referrerpolicy", "a area iframe img link script";
+        "loading" => "loading", "iframe img";
+        "decoding" => "decoding", "img";
+        "srcset" => "srcset", "img source";
+        "sizes" => "sizes", "img link source";
+        "method" => "method", "form";
+        "enctype" => "enctype", "form";
+        "autocomplete" => "autocomplete", "form input select textarea";
+        "pattern" => "pattern", "input";
+        "min" => "min", "input meter";
+        "max" => "max", "input meter progress";
+        "step" => "step", "input";
+        "accept" => "accept", "input";
+        "wrap" => "wrap", "textarea";
+        "label" => "label", "optgroup option track";
+        "scope" => "scope", "th";
+        "abbr" => "abbr", "td th";
+        "content" => "content", "meta";
+        "httpEquiv" => "http-equiv", "meta";
+        "download" => "download", "a area";
+        "hreflang" => "hreflang", "a link";
+        "coords" => "coords", "a area";
+        "shape" => "shape", "a area";
+        "useMap" => "usemap", "img input object";
+        "srcdoc" => "srcdoc", "iframe";
+        "sandbox" => "sandbox", "iframe";
+        "allow" => "allow", "iframe";
+        "htmlFor" => "for", "label output script";
+        "kind" => "kind", "track";
+        "srclang" => "srclang", "track";
+        "charset" => "charset", "a link meta script";
+        "align" => "align", "caption col colgroup div embed h1 h2 h3 h4 h5 h6 hr iframe img input legend object p table tbody td tfoot th thead tr";
+        "rev" => "rev", "a link";
+        "defaultValue" => "value", "input output textarea";
+    ]);
+    reflect!(tag, proto, context, url_getter, attr_setter, [
+        "src" => "src", "audio embed frame iframe img input script source track video";
+        "currentSrc" => "src", "audio img source video";
+        "action" => "action", "form";
+        "poster" => "poster", "video";
+        "cite" => "cite", "blockquote del ins q";
+        "data" => "data", "object";
+        "formAction" => "formaction", "button input";
+        "longDesc" => "longdesc", "frame iframe img";
+    ]);
+    reflect!(tag, proto, context, maybe_getter, maybe_setter, [
+        "crossOrigin" => "crossorigin", "audio img link script video";
+        "fetchPriority" => "fetchpriority", "iframe img link script";
+    ]);
+    reflect!(tag, proto, context, flag_getter, flag_setter, [
+        "async" => "async", "script"; "defer" => "defer", "script"; "noModule" => "nomodule", "script";
+        "required" => "required", "input select textarea"; "readOnly" => "readonly", "input textarea";
+        "multiple" => "multiple", "input select"; "open" => "open", "details dialog";
+        "controls" => "controls", "audio video"; "loop" => "loop", "audio video";
+        "muted" => "muted", "audio video"; "autoplay" => "autoplay", "audio video";
+        "playsInline" => "playsinline", "video"; "allowFullscreen" => "allowfullscreen", "iframe";
+        "noValidate" => "novalidate", "form"; "formNoValidate" => "formnovalidate", "button input";
+        "default" => "default", "track"; "reversed" => "reversed", "ol"; "isMap" => "ismap", "img";
+        "selected" => "selected", "option"; "defaultChecked" => "checked", "input";
+    ]);
+    reflect_number!(tag, proto, context, [
+        "maxLength" => "maxlength", -1, "input textarea"; "minLength" => "minlength", -1, "input textarea";
+        "colSpan" => "colspan", 1, "td th"; "rowSpan" => "rowspan", 1, "td th";
+        "span" => "span", 1, "col colgroup"; "start" => "start", 1, "ol";
+        "cols" => "cols", 20, "textarea"; "rows" => "rows", 2, "textarea"; "size" => "size", 0, "input select";
+    ]);
+    if tag == "img" {
+        define_accessor(proto, "complete", Some(always), None, context);
+        define_accessor(proto, "naturalWidth", Some(super::attributes::get_width), None, context);
+        define_accessor(proto, "naturalHeight", Some(super::attributes::get_height), None, context);
+    }
+    if has("a option script title", tag) {
+        use crate::dom::node::{set_text_content, text_content};
+        define_accessor(proto, "text", Some(text_content), Some(set_text_content), context);
+    }
 }

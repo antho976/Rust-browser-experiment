@@ -2623,6 +2623,60 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_element_owns_the_names_html_gives_other_elements() {
+        // `data`, `value`, `as`, `src`: properties of particular elements in a browser, and
+        // any other element's own to use. They were attributes on every element here, so
+        // `this.data = {...}` became the text "[object Object]", an element that set
+        // `this.as` when its `as` attribute changed was told of the change it had just made,
+        // without end, and a sanitizer that asks whether `data` is the browser's by looking
+        // for it on an element of a made-up name was told yes.
+        let page = "<!doctype html><body><x-row id='row' as='item'></x-row><input id='field' value='typed'>\
+            <p id='own'>-</p><p id='html'>-</p><p id='sound'>-</p><script>\
+            let told = 0;\
+            class Row extends HTMLElement {\
+              static get observedAttributes() { return ['as']; }\
+              attributeChangedCallback(name, was, now) { told++; this.as = now; }\
+            }\
+            customElements.define('x-row', Row);\
+            const row = document.getElementById('row');\
+            row.data = { items: [1, 2] };\
+            row.value = 7; row.src = 'kept as said'; row.type = 'mine'; row.name = 'n'; row.href = 'h';\
+            row.title = 'shown'; row.hidden = true; row.tabIndex = 3;\
+            document.getElementById('own').textContent = [told, row.as, row.data.items.length, row.value, row.src, row.type, row.href,\
+              row.getAttributeNames().sort().join(','), 'value' in HTMLElement.prototype, 'title' in HTMLElement.prototype,\
+              row instanceof HTMLElement, row instanceof Element, 'data' in document.createElement('madeupname')].join(' | ');\
+            const field = document.getElementById('field');\
+            const div = document.createElement('div');\
+            div.name = 'box'; div.data = { mine: 1 };\
+            const link = document.createElement('a');\
+            link.data = { mine: 2 }; link.href = '/there'; link.text = 'go';\
+            const own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');\
+            document.getElementById('html').textContent = [field.value, field.type, div.getAttribute('name'), div.src, div.data.mine,\
+              link.data.mine, link.getAttributeNames().join(','), link.pathname, link.textContent, typeof own.set, 'src' in link,\
+              'loading' in HTMLImageElement.prototype, 'loading' in field, field instanceof HTMLInputElement, field instanceof HTMLElement,\
+              div instanceof HTMLInputElement, typeof field.appendChild, typeof field.click,\
+              document.createElement('img').complete, document.createElement('script').async].join(' | ');\
+            const sound = new Audio('/ping.mp3');\
+            sound.load();\
+            sound.play().catch((error) => { document.getElementById('sound').textContent = [sound.localName, sound.getAttribute('src'), error.name].join(' '); });\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "own",
+            "1 | item | 2 | 7 | kept as said | mine | h | as,hidden,id,tabindex,title | false | true | true | true | false",
+        );
+        wait_for_text(
+            &mut browser,
+            "html",
+            "typed | text |  |  | 1 | 2 | href | /there | go | function | false | true | false | true | true | false | function | function | true | false",
+        );
+        wait_for_text(&mut browser, "sound", "audio /ping.mp3 NotSupportedError");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
     fn a_mutation_observer_is_told_what_changed() {
         let page = "<!doctype html><body><div id='box' class='a'><span id='word'>one</span></div><div id='other'></div>\
             <p id='sync'>-</p><p id='seen'>-</p><p id='after'>-</p><script>\

@@ -1,6 +1,8 @@
-// Interfaces a script names without making one: `x instanceof HTMLImageElement`. Every element
-// here has one prototype, so none of these is a real class; but which element an interface
-// names is known by its tag, so the question can be answered truthfully all the same.
+// Interfaces a script names without making one: `x instanceof HTMLImageElement`. An element's
+// prototype goes by its tag here, not by its interface, so none of these is a real class; but
+// which element an interface names is known by its tag, so the question can be answered
+// truthfully all the same, and each one's `prototype` is that of the first tag it names
+// (`"loading" in HTMLImageElement.prototype`, the descriptor of `HTMLInputElement.prototype.value`).
 // Compiled the first time a page names one of them.
 (() => {
   "use strict";
@@ -25,6 +27,7 @@
       "UList:ul Video:video").split(" ")) {
     const [name, list] = entry.split(":");
     const stub = make("HTML" + name + "Element");
+    stub.prototype = __blitz_tag_proto(list.split(",")[0]);
     tags.set(stub, " " + list.replaceAll(",", " ") + " ");
     Object.defineProperty(stub, Symbol.hasInstance, { configurable: true, value: isOne });
   }

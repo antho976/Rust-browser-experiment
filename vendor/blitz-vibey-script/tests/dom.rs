@@ -719,7 +719,9 @@ fn input_selection_offsets() {
         },
     );
     doc.execute_scripts();
-    assert_eq!(text_of_selector(&doc, "#out"), "true|1-3|2-5|null");
+    // wisp: a `div` has no `selectionStart` at all now, as in a browser; upstream, where
+    // every element had every property, answered `null`.
+    assert_eq!(text_of_selector(&doc, "#out"), "true|1-3|2-5|undefined");
 }
 
 // Interface constructors referenced by `instanceof` probes exist as globals.

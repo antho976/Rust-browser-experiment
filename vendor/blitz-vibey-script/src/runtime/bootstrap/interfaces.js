@@ -36,9 +36,13 @@
 
     // wisp: these four name the prototypes text, comments and fragments really have, and
     // three of them can be made with `new`.
+    let everyElement;
     {
         const protos = __blitz_protos;
         delete globalThis.__blitz_protos;
+        // The prototype every element has. (The root element's own may be its tag's.)
+        everyElement = protos.Element;
+        delete protos.Element;
         const makers = {
             Text: (data) => document.createTextNode(data === undefined ? "" : data),
             Comment: (data) => document.createComment(data === undefined ? "" : data),
@@ -137,7 +141,7 @@
     }
 
     if (document.documentElement) {
-        const elementProto = Object.getPrototypeOf(document.documentElement);
+        const elementProto = everyElement;
         globalThis.Element = makeInterface("Element", elementProto);
         globalThis.HTMLElement = globalThis.Element;
 

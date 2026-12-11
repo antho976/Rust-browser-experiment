@@ -70,12 +70,21 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         return wrapper.clone();
     }
 
+    // wisp: an element HTML defines has the prototype of its tag
+    let tag = {
+        let doc = ctx.doc.borrow();
+        doc.get_node(node_id).and_then(|node| node.element_data()).and_then(|element| {
+            (element.name.ns == blitz_dom::ns!(html)).then(|| element.name.local.to_string())
+        })
+    };
+    let of_tag = tag.and_then(|tag| tag_proto(ctx, &tag, context));
     let (proto, is_body) = {
         let doc = ctx.doc.borrow();
         let state = ctx.state.borrow();
         let protos = state.protos();
         let node_data = doc.get_node(node_id).map(|node| &node.data);
         let proto = match node_data {
+            _ if of_tag.is_some() => of_tag.unwrap(),
             Some(NodeData::Document(_)) => protos.document.clone(),
             // wisp: a fragment is kept as an element with a name of its own, and is not one
             Some(NodeData::Element(element)) if &*element.name.local == "#document-fragment" => {
@@ -366,7 +375,6 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     let element_proto = JsObject::with_object_proto(context.intrinsics());
     element_proto.set_prototype(Some(node_proto.clone()));
     element::init_element_proto(&element_proto, context);
-    hyperlink::init_hyperlink_accessors(&element_proto, context);
 
     let character_data_proto = JsObject::with_object_proto(context.intrinsics());
     character_data_proto.set_prototype(Some(node_proto.clone()));
@@ -402,6 +410,7 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
         }
     }
     let interfaces = boa_engine::object::ObjectInitializer::new(context)
+        .property(boa_engine::js_string!("Element"), element_proto.clone(), boa_engine::property::Attribute::all())
         .property(boa_engine::js_string!("CharacterData"), character_data_proto.clone(), boa_engine::property::Attribute::all())
         .property(boa_engine::js_string!("Text"), text_proto.clone(), boa_engine::property::Attribute::all())
         .property(boa_engine::js_string!("Comment"), comment_proto.clone(), boa_engine::property::Attribute::all())
@@ -432,6 +441,28 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
         style: style_proto,
         computed_style: computed_style_proto,
     });
+}
+
+/// wisp: the prototype of the HTML element named `tag`, if that element has properties of its
+/// own: an object under the prototype every element has, holding `input.value`, `img.src`,
+/// `a.href` and the rest of what HTML gives that element and no other. Made when the first
+/// element of the tag is handed to a script, so a page pays for the kinds of element it
+/// touches. `None` for the many that have nothing of their own (`div`, `span`, a custom
+/// element, a name HTML does not know): those have the shared prototype itself, so a name
+/// like `data` or `value` on them is the page's to use.
+pub(crate) fn tag_proto(ctx: &DomCtx, tag: &str, context: &mut Context) -> Option<JsObject> {
+    if let Some(known) = ctx.state.borrow().tag_protos.get(tag) {
+        return known.clone();
+    }
+    let every = ctx.state.borrow().protos().element.clone();
+    let proto = JsObject::with_object_proto(context.intrinsics());
+    proto.set_prototype(Some(every));
+    element::init_tag_proto(tag, &proto, context);
+    hyperlink::init_hyperlink_accessors(tag, &proto, context);
+    let has_its_own = proto.own_property_keys(context).is_ok_and(|keys| !keys.is_empty());
+    let proto = has_its_own.then_some(proto);
+    ctx.state.borrow_mut().tag_protos.insert(tag.to_string(), proto.clone());
+    proto
 }
 
 /// wisp: what a fragment shares with an element: the members of a parent of elements.

@@ -113,6 +113,9 @@ pub(crate) struct RuntimeState {
     pub reactions: Option<JsObject>,
     /// wisp: what changed since that function was last called
     pub changes: Vec<crate::dom::reactions::Change>,
+    /// wisp: the prototype of each HTML element met so far that has properties of its own,
+    /// by its name; `None` for one that has none (`dom::tag_proto`)
+    pub tag_protos: HashMap<String, Option<JsObject>>,
     /// wisp: script elements a script made, which have not started (`runtime/inserted.rs`)
     pub fresh_scripts: Vec<NodeId>,
     /// wisp: those that started and wait for their text, in the order they were added

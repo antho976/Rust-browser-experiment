@@ -119,6 +119,13 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // wisp: being told what changed in the tree
     register_global_fn(context, "__blitz_reactions", 1, crate::dom::reactions::set_handler);
     register_global_fn(context, "__blitz_candidates", 1, crate::dom::reactions::candidates);
+    // wisp: the prototype of the HTML element of a name, for `HTMLImageElement.prototype`
+    register_global_fn(context, "__blitz_tag_proto", 1, |_, args, context| {
+        let ctx = crate::dom::dom_ctx(context)?;
+        let tag = crate::dom::to_rust_string(&args.first().cloned().unwrap_or_default(), context)?;
+        let proto = crate::dom::tag_proto(&ctx, &tag, context).unwrap_or_else(|| ctx.state.borrow().protos().element.clone());
+        Ok(proto.into())
+    });
 
     // CSS property support check, used by the style Proxy's `has` trap
     register_global_fn(
