@@ -15,7 +15,9 @@ use blitz_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_net::Provider;
 use blitz_traits::net::Request;
-use blitz_vibey_script::{DefaultScriptFetcher, FetchError, ScriptDocument, ScriptFetcher};
+use blitz_net::ProviderError;
+use blitz_vibey_script::{DefaultScriptFetcher, FetchAnswer, FetchError, ScriptDocument, ScriptFetcher};
+use std::sync::mpsc::{self, Receiver, Sender};
 use tokio::runtime::Handle;
 use url::Url;
 
@@ -80,6 +82,31 @@ impl PageDoc {
         }
     }
 
+    /// Requests the page's scripts have made and not yet had an answer to.
+    pub fn pending_fetches(&self) -> usize {
+        match self {
+            Self::Static(_) => 0,
+            Self::Scripted(document) => document.pending_fetches(),
+        }
+    }
+
+    /// The value of a JavaScript expression in the page, as text. `None` for a page with no
+    /// engine.
+    pub fn eval(&mut self, expression: &str) -> Option<String> {
+        let Self::Scripted(document) = self else { return None };
+        // As a string of escapes, so the expression cannot close the wrapper it is run in.
+        let mut literal = String::from("\"");
+        for unit in expression.encode_utf16() {
+            literal.push_str(&format!("\\u{unit:04x}"));
+        }
+        literal.push('"');
+        document.eval(&format!(
+            "try {{ __blitz_send_message(String((0, eval)({literal}))); }} \
+             catch (error) {{ __blitz_send_message('threw ' + error); }}"
+        ));
+        document.take_messages().pop()
+    }
+
     pub fn boxed(self) -> Box<dyn Document> {
         match self {
             Self::Static(document) => document,
@@ -115,16 +142,21 @@ pub fn parse(markup: &str, mut config: DocumentConfig) -> Parsed {
 }
 
 impl Scripted {
-    /// Run the page's scripts. `sources` holds the text of those it names by URL; anything a
-    /// script asks for later (`fetch`, an `import`) is fetched through `net`, blocking.
-    pub fn run(self, sources: HashMap<Url, String>, net: (Handle, Arc<Provider>)) -> (PageDoc, Ran) {
+    /// Run the page's scripts. `sources` holds the text of those it names by URL. What a
+    /// script asks for later goes through `net`: a `fetch()` without holding the page (`wake`
+    /// is called, from a network thread, when its answer is ready for the next `poll`), an
+    /// `import` blocking, because the engine's module loader waits for its answer.
+    pub fn run(self, sources: HashMap<Url, String>, net: (Handle, Arc<Provider>), wake: Wake) -> (PageDoc, Ran) {
         let began = Instant::now();
         let external = self.wanted.len();
-        let mut document = self.document.with_fetcher(Fetcher { sources, net });
+        let (tx, rx) = mpsc::channel();
+        let mut document = self.document.with_fetcher(Fetcher { sources, net, wake, tx, rx });
         document.eval(include_str!("prelude.js"));
+        let prelude_ms = began.elapsed().as_secs_f64() * 1e3;
         document.execute_scripts();
         let errors = document.take_js_errors();
         if std::env::var_os("WISP_JS_LOG").is_some() {
+            eprintln!("wisp: js: prelude {prelude_ms:.2} ms");
             for error in &errors {
                 eprintln!("wisp: js: {error}");
             }
@@ -158,12 +190,22 @@ fn can_run_script(document: &BaseDocument) -> bool {
     })
 }
 
+/// Called from a network thread to get the page polled.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+type Answer = (u64, Result<FetchAnswer, String>);
+
 struct Fetcher {
     sources: HashMap<Url, String>,
     net: (Handle, Arc<Provider>),
+    wake: Wake,
+    /// Answers to the page's `fetch()`es, from the network threads to the page's `poll`.
+    tx: Sender<Answer>,
+    rx: Receiver<Answer>,
 }
 
-/// How long a script's own request may hold the page.
+/// How long a script's own request may take: holding the page for an `import`, or before a
+/// `fetch()` is told it failed.
 const SCRIPT_FETCH_BUDGET: Duration = Duration::from_secs(10);
 
 impl ScriptFetcher for Fetcher {
@@ -174,7 +216,7 @@ impl ScriptFetcher for Fetcher {
         if !matches!(url.scheme(), "http" | "https") {
             return DefaultScriptFetcher.fetch(url);
         }
-        // The engine's `fetch` is synchronous underneath: the page, and the window, wait here.
+        // A module `import`, or a script not fetched ahead: the page, and the window, wait here.
         let (handle, provider) = &self.net;
         let request = provider.fetch_async(Request::get(url.clone()));
         let answer = handle.block_on(async { tokio::time::timeout(SCRIPT_FETCH_BUDGET, request).await });
@@ -183,5 +225,39 @@ impl ScriptFetcher for Fetcher {
             Ok(Err(error)) => Err(FetchError::InvalidData(error.to_string())),
             Err(_) => Err(FetchError::InvalidData("timed out".into())),
         }
+    }
+
+    fn begin(&self, id: u64, url: &Url) -> bool {
+        // A local file or a `data:` URL is read on the spot; only the network is worth not
+        // waiting for.
+        if !matches!(url.scheme(), "http" | "https") {
+            return false;
+        }
+        let (handle, provider) = &self.net;
+        let (provider, tx, wake, url) = (Arc::clone(provider), self.tx.clone(), Arc::clone(&self.wake), url.clone());
+        handle.spawn(async move {
+            let request = provider.fetch_async(Request::get(url.clone()));
+            let landed = |landed: &str| Url::parse(landed).unwrap_or_else(|_| url.clone());
+            let answer = match tokio::time::timeout(SCRIPT_FETCH_BUDGET, request).await {
+                Ok(Ok((at, body))) => {
+                    Ok(FetchAnswer { status: 200, url: landed(&at), text: crate::text::decode(&body).into_owned() })
+                }
+                // A server that says no has still answered.
+                Ok(Err(ProviderError::HttpStatus { status, url: at })) => {
+                    Ok(FetchAnswer { status: status.as_u16(), url: landed(&at), text: String::new() })
+                }
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("timed out".to_string()),
+            };
+            // The page may be gone by now; then nobody is listening and that is fine.
+            if tx.send((id, answer)).is_ok() {
+                wake();
+            }
+        });
+        true
+    }
+
+    fn answers(&self) -> Vec<Answer> {
+        self.rx.try_iter().collect()
     }
 }

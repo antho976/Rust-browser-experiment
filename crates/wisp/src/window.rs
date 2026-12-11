@@ -22,6 +22,7 @@ use blitz_shell::{BlitzApplication, BlitzShellProxy, WindowConfig, create_defaul
 use blitz_traits::events::{DomEvent, DomEventData, EventState, UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
 use blitz_traits::net::{Bytes, Request};
+use blitz_traits::shell::Viewport;
 use blitz_traits::time::Timestamp;
 use keyboard_types::{Key, Modifiers, NamedKey};
 use url::Url;
@@ -30,6 +31,7 @@ use winit::monitor::Fullscreen;
 use winit::window::WindowAttributes;
 
 use crate::page::Net;
+use crate::find::Match;
 use crate::script::{self, PageDoc, Parsed, Scripted};
 
 pub fn run(start: Url, width: u32, height: u32, fullscreen: bool) -> Result<(), String> {
@@ -68,6 +70,15 @@ enum Action {
     /// The tab this many places to the right, wrapping.
     StepTab(isize),
     Scroll(Scroll),
+    /// Give up on the load in progress and keep the page on screen.
+    Stop,
+    /// Open the find bar, or go back to it.
+    Find,
+    /// The text in the find bar changed.
+    FindChanged,
+    /// The match this many places on, wrapping.
+    FindStep(isize),
+    FindClose,
     /// Write what the window shows to the path in `WISP_SHOT` (for tests in a hidden compositor).
     Shot,
 }
@@ -106,7 +117,16 @@ struct Ids {
     back: NodeId,
     forward: NodeId,
     reload: NodeId,
+    /// The text node inside the reload button: it reads as "stop" while a page loads.
+    reload_mark: NodeId,
     url: NodeId,
+    find: NodeId,
+    find_text: NodeId,
+    /// The text node that says "3 of 17".
+    find_count: NodeId,
+    find_prev: NodeId,
+    find_next: NodeId,
+    find_close: NodeId,
     progress: NodeId,
     pages: NodeId,
 }
@@ -172,6 +192,11 @@ struct Tab {
     waiting: Option<(Box<Scripted>, Kind, Url)>,
     /// Uncaught script errors in the page on screen.
     js_errors: usize,
+    /// What the find bar found in this tab's page, and which match is on show.
+    found: Vec<Match>,
+    found_at: usize,
+    /// The page changed under an open find bar: search again once it is laid out.
+    refind: bool,
 }
 
 struct Browser {
@@ -184,6 +209,7 @@ struct Browser {
     tabs: Vec<Tab>,
     active: usize,
     next_tab: u64,
+    find_on: bool,
     frames: Option<FrameLog>,
 }
 
@@ -224,19 +250,31 @@ const RESTORE_TRIES: u8 = 40;
 
 impl Browser {
     fn new(net: Net, start: Url) -> Self {
-        let chrome: BaseDocument =
+        let mut chrome: BaseDocument =
             HtmlDocument::from_markup(include_str!("chrome.html"), DocumentConfig::default()).into();
         let id = |name: &str| chrome.get_element_by_id(name).expect("chrome.html has this id");
-        let ids = Ids {
+        let (reload, find_count_holder) = (id("reload"), id("findcount"));
+        let mut ids = Ids {
             tabs: id("tabs"),
             new_tab: id("newtab"),
             back: id("back"),
             forward: id("forward"),
-            reload: id("reload"),
+            reload,
+            reload_mark: chrome.get_node(reload).expect("the reload button").children[0],
             url: id("url"),
+            find: id("find"),
+            find_text: id("findtext"),
+            find_count: find_count_holder,
+            find_prev: id("findprev"),
+            find_next: id("findnext"),
+            find_close: id("findclose"),
             progress: id("progress"),
             pages: id("pages"),
         };
+        let mut dom = chrome.mutate();
+        ids.find_count = dom.create_text_node("");
+        dom.append_children(find_count_holder, &[ids.find_count]);
+        drop(dom);
         let (tx, rx) = mpsc::channel();
         let mut browser = Self {
             chrome,
@@ -248,6 +286,7 @@ impl Browser {
             tabs: Vec::new(),
             active: 0,
             next_tab: 1,
+            find_on: false,
             frames: FrameLog::from_env(),
         };
         browser.open_tab(start);
@@ -292,6 +331,9 @@ impl Browser {
             restore: None,
             waiting: None,
             js_errors: 0,
+            found: Vec::new(),
+            found_at: 0,
+            refind: false,
         });
         self.select(self.tabs.len() - 1);
         self.load(self.tabs.len() - 1, url, Kind::Push);
@@ -334,6 +376,10 @@ impl Browser {
             self.chrome.clear_focus();
         }
         self.describe();
+        if self.find_on {
+            self.chrome.set_focus_to(self.ids.find_text);
+            self.find_changed();
+        }
     }
 
     /// Make the toolbar and the window title describe the tab on screen.
@@ -346,6 +392,8 @@ impl Browser {
         let mut dom = self.chrome.mutate();
         dom.set_attribute(self.ids.url, attr(local_name!("value")), &address);
         dom.set_attribute(self.ids.progress, attr(local_name!("class")), if loading { "on" } else { "" });
+        dom.set_node_text(self.ids.reload_mark, if loading { "\u{d7}" } else { "\u{21bb}" });
+        dom.set_attribute(self.ids.reload, attr(local_name!("title")), if loading { "Stop" } else { "Reload" });
         for (node, enabled) in [(self.ids.back, back), (self.ids.forward, forward)] {
             if enabled {
                 dom.clear_attribute(node, attr(local_name!("disabled")));
@@ -414,8 +462,12 @@ impl Browser {
         tab.loading = true;
         tab.waiting = None;
         tab.address = if url.as_str() == BLANK { String::new() } else { url.to_string() };
-        let (id, generation) = (tab.id, tab.generation);
+        let (id, generation, label) = (tab.id, tab.generation, tab.label);
 
+        if url.as_str() != BLANK {
+            // The page on screen stays until the new one arrives; the tab says what is coming.
+            self.chrome.mutate().set_node_text(label, "Loading\u{2026}");
+        }
         if url.as_str() == BLANK {
             self.show(index, kind, url, Ok((BLANK.to_string(), Bytes::new())));
             return;
@@ -468,6 +520,8 @@ impl Browser {
         let parsed = script::parse(
             &markup,
             DocumentConfig {
+                // A page's scripts run before it is laid out, and ask how wide the window is.
+                viewport: Some(self.page_viewport(index)),
                 base_url: Some(url.to_string()),
                 net_provider: Some(self.net.for_documents()),
                 navigation_provider: Some(Arc::clone(&self.tabs[index].links) as _),
@@ -505,8 +559,24 @@ impl Browser {
         }
     }
 
+    /// The size a tab's page will be shown at: its place in the window if that has been laid
+    /// out, else the window.
+    fn page_viewport(&self, index: usize) -> Viewport {
+        let window = self.chrome.viewport();
+        let scale = window.scale();
+        let place = self.chrome.get_node(self.tabs[index].host).map(|host| host.final_layout().size);
+        let size = match place {
+            Some(size) if size.width >= 1.0 && size.height >= 1.0 => {
+                ((size.width * scale) as u32, (size.height * scale) as u32)
+            }
+            _ => window.window_size,
+        };
+        Viewport::new(size.0, size.1, window.hidpi_scale, window.color_scheme)
+    }
+
     fn run_and_present(&mut self, index: usize, kind: Kind, url: Url, scripted: Box<Scripted>, sources: HashMap<Url, String>) {
-        let (page, ran) = scripted.run(sources, self.net.for_scripts());
+        let wake = self.wake.clone();
+        let (page, ran) = scripted.run(sources, self.net.for_scripts(), Arc::new(move || wake.wake()));
         self.tabs[index].js_errors = ran.errors;
         self.present(index, kind, url, page);
     }
@@ -536,6 +606,8 @@ impl Browser {
             Kind::Reload => {}
         }
         tab.loading = false;
+        tab.found.clear();
+        tab.refind = true;
         tab.address = if blank { String::new() } else { url.to_string() };
         tab.title = match title.as_deref().map(str::trim) {
             Some(title) if !title.is_empty() => title.to_string(),
@@ -643,7 +715,8 @@ impl Browser {
 
     /// Whether a key press belongs to the page or the URL bar as typing, not to the browser.
     fn typing(&self) -> bool {
-        if self.chrome.get_focussed_node_id() == Some(self.ids.url) {
+        let focus = self.chrome.get_focussed_node_id();
+        if focus == Some(self.ids.url) || focus == Some(self.ids.find_text) {
             return true;
         }
         let Some(host) = self.chrome.get_node(self.tabs[self.active].host) else { return false };
@@ -702,6 +775,28 @@ impl Browser {
                 self.select((index as isize + by).rem_euclid(count) as usize);
             }
             Action::Scroll(by) => self.scroll(by),
+            Action::Stop => self.stop(index),
+            Action::Find => {
+                self.find_on = true;
+                self.chrome.mutate().set_attribute(self.ids.find, attr(local_name!("class")), "on");
+                self.chrome.set_focus_to(self.ids.find_text);
+                self.find_changed();
+            }
+            Action::FindChanged => self.find_changed(),
+            Action::FindStep(by) => {
+                let tab = &mut self.tabs[index];
+                if !tab.found.is_empty() {
+                    tab.found_at = (tab.found_at as isize + by).rem_euclid(tab.found.len() as isize) as usize;
+                }
+                self.find_show();
+            }
+            Action::FindClose => {
+                self.find_on = false;
+                self.chrome.mutate().set_attribute(self.ids.find, attr(local_name!("class")), "");
+                self.chrome.clear_focus();
+                self.tabs[index].found.clear();
+                self.find_show();
+            }
             Action::Shot => {
                 if let Ok(path) = std::env::var("WISP_SHOT") {
                     let (width, height) = self.chrome.viewport().window_size;
@@ -715,9 +810,96 @@ impl Browser {
         }
     }
 
+    /// Give up on a tab's load. The page that was on screen is still there and stays.
+    fn stop(&mut self, index: usize) {
+        let tab = &mut self.tabs[index];
+        if !tab.loading {
+            return;
+        }
+        tab.generation += 1;
+        tab.loading = false;
+        tab.waiting = None;
+        tab.address = tab.history.get(tab.at).map_or(String::new(), |entry| entry.url.to_string());
+        let (label, title) = (tab.label, if tab.title.is_empty() { "New tab".to_string() } else { tab.title.clone() });
+        self.chrome.mutate().set_node_text(label, &title);
+        if index == self.active {
+            self.describe();
+        }
+    }
+
+    // ---- find in page
+
+    /// Search the page on screen for what the find bar says, and show the first match at or
+    /// below where the page is scrolled to.
+    fn find_changed(&mut self) {
+        let query = self.input_text(self.ids.find_text);
+        let index = self.active;
+        let host = self.tabs[index].host;
+        let (found, at) = match self.chrome.get_node(host).and_then(|host| host.subdoc()) {
+            Some(page) => {
+                let page = page.inner();
+                let found = crate::find::search(&page, &query);
+                let top = page.viewport_scroll().y;
+                let at = found
+                    .iter()
+                    .position(|found| crate::find::place(&page, found).is_some_and(|(y, _)| y >= top))
+                    .unwrap_or(0);
+                (found, at)
+            }
+            None => (Vec::new(), 0),
+        };
+        let tab = &mut self.tabs[index];
+        tab.found = found;
+        tab.found_at = at;
+        tab.refind = false;
+        self.find_show();
+    }
+
+    /// Select the match on show in the page, bring it into view, and say which one it is.
+    fn find_show(&mut self) {
+        let index = self.active;
+        let tab = &mut self.tabs[index];
+        let found = tab.found.get(tab.found_at).copied();
+        let count = match found {
+            Some(_) => format!("{} of {}", tab.found_at + 1, tab.found.len()),
+            None if self.find_on && !self.input_text(self.ids.find_text).is_empty() => "No matches".to_string(),
+            None => String::new(),
+        };
+        self.chrome.mutate().set_node_text(self.ids.find_count, &count);
+
+        let tab = &mut self.tabs[index];
+        if found.is_some() {
+            // Finding something outranks a scroll the page was waiting to be given.
+            tab.restore = None;
+        }
+        let host = tab.host;
+        if let Some(page) = self.chrome.get_node_mut(host).and_then(|host| host.subdoc_mut()) {
+            let mut page = page.inner_mut();
+            match found {
+                Some(found) => {
+                    page.set_text_selection(found.block, found.start, found.block, found.end);
+                    if let Some((top, height)) = crate::find::place(&page, &found) {
+                        let view = page.viewport().window_size.1 as f64 / page.viewport().scale_f64();
+                        let now = page.viewport_scroll().y;
+                        if top < now + 20.0 || top + height > now + view - 20.0 {
+                            let target = (top - view / 3.0).max(0.0);
+                            page.scroll_viewport_by(0.0, now - target);
+                        }
+                    }
+                }
+                None => page.clear_text_selection(),
+            }
+        }
+        self.chrome.shell_provider.request_redraw();
+    }
+
     fn url_text(&self) -> String {
+        self.input_text(self.ids.url)
+    }
+
+    fn input_text(&self, input: NodeId) -> String {
         self.chrome
-            .get_node(self.ids.url)
+            .get_node(input)
             .and_then(|node| node.element_data())
             .and_then(|el| el.text_input_data())
             .map(|input| input.editor.raw_text().to_string())
@@ -771,6 +953,15 @@ impl Document for Browser {
     fn handle_ui_event(&mut self, event: UiEvent) {
         let mut actions = Vec::new();
         let shortcut = match &event.data {
+            // Escape closes the find bar if it is open, else stops a load.
+            UiEventData::KeyDown(key) if key.key == Key::Named(NamedKey::Escape) && self.find_on => {
+                Some(Action::FindClose)
+            }
+            UiEventData::KeyDown(key)
+                if key.key == Key::Named(NamedKey::Escape) && self.tabs[self.active].loading =>
+            {
+                Some(Action::Stop)
+            }
             UiEventData::KeyDown(key) => shortcut(&key.key, key.modifiers, self.typing()),
             _ => None,
         };
@@ -782,7 +973,8 @@ impl Document for Browser {
                 self.tabs[self.active].restore = None;
             }
             let tabs = self.tabs.iter().map(|tab| (tab.id, tab.button, tab.close)).collect();
-            let handler = ChromeEvents { ids: self.ids, tabs, actions: &mut actions, url_enter: false };
+            let loading = self.tabs[self.active].loading;
+            let handler = ChromeEvents { ids: self.ids, tabs, loading, actions: &mut actions, url_enter: false, find_enter: false, find_input: false };
             let mut driver = EventDriver::new(&mut self.chrome, handler);
             // The event goes on into the page, and its scripts, from here.
             if catch_unwind(AssertUnwindSafe(|| driver.handle_ui_event(event))).is_err() {
@@ -860,6 +1052,10 @@ impl Document for Browser {
             self.chrome.resolve_at_frame_time();
             passes += 1;
         }
+        // A page that arrived under an open find bar can be searched now that it is laid out.
+        if self.find_on && self.tabs[self.active].refind {
+            self.find_changed();
+        }
         // Scrolling moves nothing in the layout, so it is in time for this frame's paint.
         self.apply_restores();
         if let Some(frames) = &mut self.frames {
@@ -873,8 +1069,14 @@ struct ChromeEvents<'a> {
     ids: Ids,
     /// Each tab's id, its entry in the strip and its close mark.
     tabs: Vec<(u64, NodeId, NodeId)>,
+    /// Whether the tab on screen is loading: the reload button then means "stop".
+    loading: bool,
     actions: &'a mut Vec<Action>,
+    // The handler is called once for each element an event passes; these keep one key press
+    // from being acted on once per element.
     url_enter: bool,
+    find_enter: bool,
+    find_input: bool,
 }
 
 impl EventHandler for ChromeEvents<'_> {
@@ -893,7 +1095,13 @@ impl EventHandler for ChromeEvents<'_> {
                 } else if chain.contains(&ids.forward) {
                     self.actions.push(Action::Forward);
                 } else if chain.contains(&ids.reload) {
-                    self.actions.push(Action::Reload);
+                    self.actions.push(if self.loading { Action::Stop } else { Action::Reload });
+                } else if chain.contains(&ids.find_prev) {
+                    self.actions.push(Action::FindStep(-1));
+                } else if chain.contains(&ids.find_next) {
+                    self.actions.push(Action::FindStep(1));
+                } else if chain.contains(&ids.find_close) {
+                    self.actions.push(Action::FindClose);
                 } else if chain.contains(&ids.new_tab) {
                     self.actions.push(Action::NewTab);
                 } else if chain.contains(&ids.tabs) {
@@ -914,6 +1122,19 @@ impl EventHandler for ChromeEvents<'_> {
                 self.url_enter = true;
                 self.actions.push(Action::Go);
             }
+            DomEventData::KeyDown(key)
+                if key.key == Key::Named(NamedKey::Enter)
+                    && chain.contains(&self.ids.find_text)
+                    && !self.find_enter =>
+            {
+                self.find_enter = true;
+                let back = key.modifiers.contains(Modifiers::SHIFT);
+                self.actions.push(Action::FindStep(if back { -1 } else { 1 }));
+            }
+            DomEventData::Input(_) if chain.contains(&self.ids.find_text) && !self.find_input => {
+                self.find_input = true;
+                self.actions.push(Action::FindChanged);
+            }
             _ => {}
         }
     }
@@ -932,6 +1153,8 @@ fn shortcut(key: &Key, modifiers: Modifiers, typing: bool) -> Option<Action> {
     if ctrl {
         return match key {
             _ if letter("l") => Some(Action::FocusUrl),
+            _ if letter("f") => Some(Action::Find),
+            _ if letter("g") => Some(Action::FindStep(if shift { -1 } else { 1 })),
             _ if letter("r") => Some(Action::Reload),
             _ if letter("t") => Some(Action::NewTab),
             _ if letter("w") => Some(Action::CloseTab(None)),
@@ -943,6 +1166,7 @@ fn shortcut(key: &Key, modifiers: Modifiers, typing: bool) -> Option<Action> {
     }
     match key {
         Key::Named(NamedKey::F5) => Some(Action::Reload),
+        Key::Named(NamedKey::F3) => Some(Action::FindStep(if shift { -1 } else { 1 })),
         Key::Named(NamedKey::F12) if std::env::var_os("WISP_SHOT").is_some() => Some(Action::Shot),
         Key::Named(NamedKey::ArrowLeft) if alt => Some(Action::Back),
         Key::Named(NamedKey::ArrowRight) if alt => Some(Action::Forward),
@@ -999,7 +1223,7 @@ mod tests {
     use blitz_traits::net::NetWaker;
     use blitz_traits::events::KeyState;
     use keyboard_types::{Code, Location};
-    use blitz_traits::shell::{ColorScheme, Viewport};
+    use blitz_traits::shell::ColorScheme;
     use blitz_traits::time::Timestamp;
 
     use super::*;
@@ -1534,6 +1758,320 @@ mod tests {
         key(&mut browser, Key::Named(NamedKey::F5), Modifiers::empty());
         settle(&mut browser);
         assert_eq!(active(&browser).title, "Fragile", "and a reload brings the page back");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A web server for one test: each path answers after `delay` with a status and a body.
+    /// Returns the address of its root.
+    fn serve(routes: Vec<(&'static str, Duration, u16, String)>) -> Url {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let routes = routes.clone();
+                std::thread::spawn(move || {
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                    let request = lines.next().and_then(Result::ok).unwrap_or_default();
+                    // The rest of the request, up to the blank line.
+                    for line in lines {
+                        if line.map_or(true, |line| line.is_empty()) {
+                            break;
+                        }
+                    }
+                    let path = request.split(' ').nth(1).unwrap_or("/");
+                    let (status, body) = match routes.iter().find(|route| route.0 == path) {
+                        Some((_, delay, status, body)) => {
+                            std::thread::sleep(*delay);
+                            (*status, body.clone())
+                        }
+                        None => (404, String::new()),
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\ncontent-type: text/html; charset=utf-8\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        root
+    }
+
+    /// A browser with no window on a page from the network.
+    fn browser_at(url: Url) -> Browser {
+        let mut browser = Browser::new(Net::new(Arc::new(NoWake)), url);
+        browser.chrome.set_viewport(Viewport::new(1000, 700, 1.0, ColorScheme::Light));
+        settle(&mut browser);
+        browser
+    }
+
+    /// Keep the browser running until the element with this id says `want`.
+    fn wait_for_text(browser: &mut Browser, id: &str, want: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while text_of(browser, id) != want {
+            assert!(Instant::now() < deadline, "#{id} is {:?}, never {want:?}", text_of(browser, id));
+            std::thread::sleep(Duration::from_millis(2));
+            browser.poll(None);
+        }
+    }
+
+    const NONE: Duration = Duration::ZERO;
+
+    #[test]
+    fn a_fetch_does_not_hold_the_page_while_the_server_thinks() {
+        let page = "<!doctype html><body><p id='out'>before</p><p id='next'></p><script>\
+            const out = document.getElementById('out');\
+            fetch('/slow').then((answer) => answer.json()).then((data) => { out.textContent = data.word; });\
+            out.textContent = 'asked';\
+            setTimeout(() => { document.getElementById('next').textContent = 'timer ran'; }, 20);\
+            </script>";
+        let slow = Duration::from_millis(400);
+        let root = serve(vec![("/", NONE, 200, page.into()), ("/slow", slow, 200, r#"{"word":"answered"}"#.into())]);
+        let began = Instant::now();
+        let mut browser = browser_at(root);
+        // The page is on screen and its timers run long before the server answers.
+        assert_eq!(text_of(&browser, "out"), "asked");
+        wait_for_text(&mut browser, "next", "timer ran");
+        assert!(began.elapsed() < slow, "the page waited for its fetch: {:?}", began.elapsed());
+        assert_eq!(text_of(&browser, "out"), "asked");
+        wait_for_text(&mut browser, "out", "answered");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
+    fn a_fetch_the_server_refuses_resolves_and_one_that_reaches_nobody_rejects() {
+        let page = "<!doctype html><body><p id='refused'></p><p id='nobody'></p><script>\
+            fetch('/missing').then(\
+              (answer) => { document.getElementById('refused').textContent = answer.status + ' ' + answer.ok; },\
+              (error) => { document.getElementById('refused').textContent = 'rejected'; });\
+            fetch('http://127.0.0.1:9/').then(\
+              () => { document.getElementById('nobody').textContent = 'resolved'; },\
+              (error) => { document.getElementById('nobody').textContent = error.name; });\
+            </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "refused", "404 false");
+        wait_for_text(&mut browser, "nobody", "TypeError");
+    }
+
+    #[test]
+    fn a_fetch_answered_while_its_tab_is_hidden_settles_when_the_tab_returns() {
+        let page = "<!doctype html><body><p id='out'>asked</p><script>\
+            fetch('/data').then((answer) => answer.text()).then((text) => {\
+              document.getElementById('out').textContent = text; });\
+            </script>";
+        let root = serve(vec![("/", NONE, 200, page.into()), ("/data", Duration::from_millis(60), 200, "here".into())]);
+        let mut browser = browser_at(root);
+        key(&mut browser, Key::Character("t".into()), Modifiers::CONTROL);
+        std::thread::sleep(Duration::from_millis(250));
+        for _ in 0..5 {
+            browser.poll(None);
+        }
+        key(&mut browser, Key::Named(NamedKey::Tab), Modifiers::CONTROL);
+        wait_for_text(&mut browser, "out", "here");
+    }
+
+    #[test]
+    fn scripts_run_in_the_order_their_attributes_ask_for() {
+        let dir = std::env::temp_dir().join(format!("wisp-test-{}-order", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["deferred", "whenever", "plain"] {
+            std::fs::write(dir.join(format!("{name}.js")), format!("log('{name}');")).unwrap();
+        }
+        std::fs::write(
+            dir.join("page.html"),
+            "<!doctype html><body><p id='out'></p>\
+             <script>const ran = []; const log = (what) => { ran.push(what); };</script>\
+             <script defer src='deferred.js'></script>\
+             <script async src='whenever.js'></script>\
+             <script type='module'>log('module');</script>\
+             <script nomodule>log('fallback for old browsers');</script>\
+             <script id='me'>log('inline ' + document.currentScript.id);</script>\
+             <script src='plain.js'></script>\
+             <script>document.addEventListener('DOMContentLoaded', () => {\
+               document.getElementById('out').textContent = ran.join(', ') + '; ' + document.currentScript; });</script>",
+        )
+        .unwrap();
+        let mut browser = Browser::new(Net::new(Arc::new(NoWake)), Url::from_file_path(dir.join("page.html")).unwrap());
+        settle(&mut browser);
+        assert_eq!(text_of(&browser, "out"), "inline me, plain, deferred, module, whenever; null");
+        assert_eq!(active(&browser).js_errors, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_script_makes_and_dispatches_its_own_events() {
+        let (browser, path) = browser(
+            "<!doctype html><body><div id='outer'><span id='inner'></span></div><p id='out'></p><script>\
+               const seen = [];\
+               const outer = document.getElementById('outer'), inner = document.getElementById('inner');\
+               outer.addEventListener('saved', (event) => {\
+                 seen.push('outer got ' + event.detail.id + ' from ' + event.target.id);\
+                 seen.push(String(event instanceof CustomEvent && event instanceof Event && !event.isTrusted));\
+               });\
+               inner.dispatchEvent(new CustomEvent('saved', { bubbles: true, detail: { id: 7 } }));\
+               inner.dispatchEvent(new CustomEvent('saved', { detail: { id: 8 } }));\
+               outer.addEventListener('ask', (event) => event.preventDefault());\
+               seen.push('allowed ' + outer.dispatchEvent(new Event('ask', { cancelable: true })));\
+               window.addEventListener('ping', (event) => seen.push('window ' + event.type));\
+               window.dispatchEvent(new Event('ping'));\
+               document.addEventListener('click', (event) => seen.push('click is an Event: ' + (event instanceof Event)));\
+               inner.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 5 }));\
+               document.getElementById('out').textContent = seen.join('; ');\
+             </script>",
+        );
+        assert_eq!(
+            text_of(&browser, "out"),
+            "outer got 7 from inner; true; allowed false; window ping; click is an Event: true"
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn cookies_and_storage_last_as_long_as_the_page() {
+        let (browser, path) = browser(
+            "<!doctype html><body><p id='out'></p><script>\
+               const seen = [document.cookie === '' ? 'no cookies' : document.cookie];\
+               document.cookie = 'theme=dark; path=/; max-age=3600';\
+               document.cookie = 'seen=1';\
+               document.cookie = 'seen=2; SameSite=Lax';\
+               document.cookie = 'gone=1; max-age=0';\
+               seen.push(document.cookie);\
+               localStorage.setItem('a', 1);\
+               localStorage.b = 'two';\
+               seen.push(localStorage.getItem('a') + localStorage.b + localStorage.length + localStorage.getItem('none'));\
+               sessionStorage.setItem('a', 'other');\
+               localStorage.removeItem('a');\
+               seen.push(String(localStorage.getItem('a')) + sessionStorage.getItem('a'));\
+               document.getElementById('out').textContent = seen.join('; ');\
+             </script>",
+        );
+        assert_eq!(text_of(&browser, "out"), "no cookies; theme=dark; seen=2; 1two2null; nullother");
+        assert_eq!(active(&browser).js_errors, 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn type_text(browser: &mut Browser, text: &str) {
+        for c in text.chars() {
+            let event = BlitzKeyEvent {
+                key: Key::Character(c.to_string()),
+                code: Code::Unidentified,
+                modifiers: Modifiers::empty(),
+                location: Location::Standard,
+                is_auto_repeating: false,
+                is_composing: false,
+                state: KeyState::Pressed,
+                text: Some(c.to_string().into()),
+            };
+            send(browser, UiEventData::KeyDown(event));
+        }
+    }
+
+    fn chrome_text(browser: &Browser, node: NodeId) -> String {
+        browser.chrome.get_node(node).unwrap().text_content()
+    }
+
+    fn selected(browser: &Browser) -> Option<String> {
+        let host = browser.chrome.get_node(active(browser).host).unwrap();
+        host.subdoc().unwrap().inner().get_selected_text()
+    }
+
+    #[test]
+    fn find_in_page_counts_selects_and_scrolls_to_each_match() {
+        let (mut browser, path) = browser(
+            "<!doctype html><body style='margin:0'><p>A Needle at the top.</p>\
+             <div style='height:3000px'></div><p>Lower: needle and <b>NEEDLE</b> again.</p>\
+             <p style='display:none'>a needle nobody can see</p><div style='height:3000px'></div>",
+        );
+        key(&mut browser, Key::Character("f".into()), Modifiers::CONTROL);
+        assert!(browser.typing(), "the find bar takes the keys");
+        type_text(&mut browser, "needle");
+        assert_eq!(chrome_text(&browser, browser.ids.find_count), "1 of 3");
+        assert_eq!(selected(&browser).as_deref(), Some("Needle"));
+        assert_eq!(page_scroll(&browser), 0.0);
+
+        key(&mut browser, Key::Named(NamedKey::Enter), Modifiers::empty());
+        assert_eq!(chrome_text(&browser, browser.ids.find_count), "2 of 3");
+        assert_eq!(selected(&browser).as_deref(), Some("needle"));
+        let view = {
+            let host = browser.chrome.get_node(active(&browser).host).unwrap();
+            host.final_layout().size.height as f64
+        };
+        let scroll = page_scroll(&browser);
+        assert!(scroll > 2000.0 && scroll < 3100.0, "the match is brought into view: {scroll} (view {view})");
+
+        key(&mut browser, Key::Named(NamedKey::Enter), Modifiers::empty());
+        assert_eq!(selected(&browser).as_deref(), Some("NEEDLE"));
+        key(&mut browser, Key::Named(NamedKey::Enter), Modifiers::empty());
+        assert_eq!(chrome_text(&browser, browser.ids.find_count), "1 of 3", "and round again");
+        key(&mut browser, Key::Named(NamedKey::Enter), Modifiers::SHIFT);
+        assert_eq!(chrome_text(&browser, browser.ids.find_count), "3 of 3");
+
+        type_text(&mut browser, "x");
+        assert_eq!(chrome_text(&browser, browser.ids.find_count), "No matches");
+        assert_eq!(selected(&browser), None);
+
+        key(&mut browser, Key::Named(NamedKey::Escape), Modifiers::empty());
+        assert!(!browser.find_on && !browser.typing());
+        assert_eq!(chrome_text(&browser, browser.ids.find_count), "");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_load_says_it_is_loading_and_can_be_stopped() {
+        let root = serve(vec![
+            ("/", NONE, 200, "<!doctype html><title>First</title><p id='here'>first page</p>".into()),
+            ("/slow", Duration::from_secs(3), 200, "<!doctype html><title>Second</title>".into()),
+        ]);
+        let mut browser = browser_at(root.clone());
+        assert_eq!(chrome_text(&browser, active(&browser).label), "First");
+        assert_eq!(chrome_text(&browser, browser.ids.reload_mark), "\u{21bb}");
+
+        browser.load(0, root.join("slow").unwrap(), Kind::Push);
+        assert!(active(&browser).loading);
+        assert_eq!(chrome_text(&browser, active(&browser).label), "Loading\u{2026}");
+        assert_eq!(chrome_text(&browser, browser.ids.reload_mark), "\u{d7}", "reload offers to stop");
+        assert_eq!(text_of(&browser, "here"), "first page", "the old page stays until the new one comes");
+
+        key(&mut browser, Key::Named(NamedKey::Escape), Modifiers::empty());
+        assert!(!active(&browser).loading);
+        assert_eq!(chrome_text(&browser, active(&browser).label), "First");
+        assert_eq!(active(&browser).address, root.as_str());
+        // The answer that eventually comes is for a load nobody is waiting on.
+        std::thread::sleep(Duration::from_millis(50));
+        browser.poll(None);
+        assert_eq!(active(&browser).title, "First");
+    }
+
+    #[test]
+    fn the_small_apis_scripts_reach_for_first_are_there() {
+        let (mut browser, path) = browser(
+            "<!doctype html><body><ul id='list'><li id='b'>b</li></ul><p id='out'></p><p id='seen'></p><script>\
+               const b = document.getElementById('b');\
+               b.insertAdjacentHTML('beforebegin', '<li>a</li>');\
+               b.insertAdjacentHTML('afterend', '<li>c</li><li>d</li>');\
+               document.getElementById('list').insertAdjacentHTML('beforeend', '<li>e</li>');\
+               const t0 = performance.now();\
+               const seen = [\
+                 document.getElementById('list').textContent,\
+                 matchMedia('(min-width: 600px) and (prefers-color-scheme: light)').matches,\
+                 matchMedia('(max-width: 600px), print').matches,\
+                 b.toggleAttribute('hidden') && b.hasAttribute('hidden'),\
+                 document.URL === location.href, typeof t0 === 'number' && t0 >= 0,\
+                 navigator.language, customElements.get('x-none') === undefined];\
+               document.getElementById('out').textContent = seen.join(' ');\
+               new IntersectionObserver((entries) => {\
+                 document.getElementById('seen').textContent = entries[0].target.id + ' ' + entries[0].isIntersecting;\
+               }).observe(document.getElementById('list'));\
+             </script>",
+        );
+        assert_eq!(text_of(&browser, "out"), "abcde true false true true true en-US true");
+        wait_for_text(&mut browser, "seen", "list true");
+        assert_eq!(active(&browser).js_errors, 0);
         let _ = std::fs::remove_file(path);
     }
 }

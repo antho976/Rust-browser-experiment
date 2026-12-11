@@ -28,6 +28,9 @@ pub struct Options {
     pub print_stats: bool,
     /// Paint this many more frames, scrolling between them, and report what a frame costs.
     pub scroll_frames: u32,
+    /// An expression to evaluate in the loaded page and print: for finding out what a page's
+    /// scripts see.
+    pub eval: Option<String>,
 }
 
 pub fn run(opts: Options) -> Result<(), String> {
@@ -58,6 +61,13 @@ pub fn run(opts: Options) -> Result<(), String> {
 
     if opts.scroll_frames > 0 {
         scroll_frames(&mut page.document.inner_mut(), px_w, px_h, scale, opts.scroll_frames);
+    }
+
+    if let Some(expression) = &opts.eval {
+        match page.document.eval(expression) {
+            Some(value) => println!("{value}"),
+            None => eprintln!("wisp: --eval: this page runs no scripts, so it has no engine"),
+        }
     }
 
     if opts.print_stats {

@@ -1,6 +1,7 @@
 //! Wisp: a browser built to use as little CPU and memory as it can.
 
 mod address;
+mod find;
 mod headless;
 mod page;
 #[cfg(feature = "profile")]
@@ -30,6 +31,7 @@ wisp [options] <url or file>
   --stats               print one line of JSON: phase times, memory, CPU
   --scroll-frames <n>   after loading, paint <n> frames scrolling 15 px each and time them
   --no-js               never run a page's scripts (also WISP_JS=0)
+  --eval <js>           after loading, print the value of this expression in the page
 ";
 
 fn main() -> ExitCode {
@@ -68,6 +70,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
     let (mut headless, mut full_page, mut screenshot, mut print_stats) = (false, None, None, false);
     let mut fullscreen = false;
     let mut scroll_frames = 0;
+    let mut eval = None;
     let mut target = None;
     if std::env::var_os("WISP_JS").is_some_and(|v| v == "0") {
         script::disable();
@@ -90,6 +93,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
             "--scroll-frames" => {
                 scroll_frames = args.next().and_then(|v| v.parse().ok()).ok_or("--scroll-frames needs a count")?;
             }
+            "--eval" => eval = Some(args.next().ok_or("--eval needs an expression")?),
             "--scale" => {
                 scale = args.next().and_then(|v| v.parse().ok()).ok_or("--scale needs a number")?;
             }
@@ -103,10 +107,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
 
     let target = target.ok_or("no url given")?;
     if !headless {
-        if full_page.is_some() || screenshot.is_some() || print_stats || scroll_frames > 0 {
-            return Err("--screenshot, --full-page, --stats and --scroll-frames need --headless".into());
+        if full_page.is_some() || screenshot.is_some() || print_stats || scroll_frames > 0 || eval.is_some() {
+            return Err("--screenshot, --full-page, --stats, --scroll-frames and --eval need --headless".into());
         }
         return Ok(Mode::Window { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, fullscreen });
     }
-    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats, scroll_frames }))
+    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats, scroll_frames, eval }))
 }

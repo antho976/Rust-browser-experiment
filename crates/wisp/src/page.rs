@@ -95,6 +95,7 @@ impl NetProvider for OnRuntime {
 pub struct Loader {
     net: Net,
     woken: Receiver<()>,
+    wake: mpsc::Sender<()>,
 }
 
 /// How long a load waits on sub-resources before it lays out what it has.
@@ -106,10 +107,11 @@ const TIMER_HORIZON: Duration = Duration::from_millis(250);
 impl Loader {
     pub fn new() -> Self {
         let (tx, woken) = mpsc::channel();
+        let wake = tx.clone();
         let net = Net::new(Arc::new(move |_doc: usize| {
             let _ = tx.send(());
         }));
-        Self { net, woken }
+        Self { net, woken, wake }
     }
 
     pub fn load(&self, url: &Url, viewport: Viewport) -> Result<Page, String> {
@@ -166,7 +168,14 @@ impl Loader {
                     sources
                 });
                 times.script_fetch_ms = ms(t);
-                let (document, ran) = scripted.run(sources, self.net.for_scripts());
+                let wake = self.wake.clone();
+                let (document, ran) = scripted.run(
+                    sources,
+                    self.net.for_scripts(),
+                    Arc::new(move || {
+                        let _ = wake.send(());
+                    }),
+                );
                 times.script = ran;
                 document
             }
@@ -181,12 +190,13 @@ impl Loader {
             document.inner_mut().resolve_at_time_origin();
             times.passes += 1;
             let timer = document.next_timer().filter(|_| t.elapsed() < TIMER_HORIZON);
-            if self.net.provider.is_empty() && timer.is_none() {
+            // What a script has asked the network for is part of the page: wait for it too.
+            if self.net.provider.is_empty() && timer.is_none() && document.pending_fetches() == 0 {
                 break;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                times.unfinished = self.net.provider.count();
+                times.unfinished = self.net.provider.count() + document.pending_fetches();
                 break;
             }
             let _ = self.woken.recv_timeout(timer.map_or(left, |timer| timer.min(left)));
