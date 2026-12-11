@@ -259,8 +259,10 @@ impl Scripted {
         let depth = script_depth();
         limits.set_recursion_limit(depth);
         // The engine's other limit, on the values calls in progress hold: its default allows
-        // 20 a call.
-        limits.set_stack_size_limit(depth * 32);
+        // 20 a call, and 32 was too few for YouTube's machine-written code, whose functions
+        // hold hundreds each. The values are on the heap, 8 bytes each: at the deepest
+        // nesting this lets a runaway script hold 4 MiB before it is stopped.
+        limits.set_stack_size_limit(depth * 128);
         document.eval(include_str!("prelude.js"));
         let prelude_ms = began.elapsed().as_secs_f64() * 1e3;
         // For finding out what a live page does: a script of the person's own, run before

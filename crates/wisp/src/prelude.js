@@ -137,7 +137,7 @@
   onDemand("events", ("WheelEvent DragEvent CompositionEvent ProgressEvent MessageEvent PromiseRejectionEvent " +
     "ClipboardEvent StorageEvent ToggleEvent").split(" "));
   members(Document.prototype, "page", "document", "cookie");
-  members(Document.prototype, "dom", "document", "implementation");
+  members(Document.prototype, "dom", "document", "implementation all");
   onDemand("dom", ["Audio"]);
   onDemand("crypto", ["crypto", "Crypto"]);
   onDemand("shadow", ["ShadowRoot", "ElementInternals", "CustomStateSet"], true);

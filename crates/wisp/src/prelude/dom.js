@@ -63,8 +63,19 @@
     }
     return made;
   };
+  // `document.all`: every element, in an object that says it is `undefined` (the engine's
+  // own oddity for exactly this). One object for the page, so it compares equal to itself.
+  let all = null;
+  const everything = {
+    get length() { return document.querySelectorAll("*").length; },
+    item(index) { return document.querySelectorAll("*")[index] ?? null; },
+    namedItem(name) { return document.getElementById(name) ?? document.getElementsByName(name)[0] ?? null; },
+    [Symbol.iterator]() { return document.querySelectorAll("*")[Symbol.iterator](); },
+    get [Symbol.toStringTag]() { return "HTMLAllCollection"; },
+  };
   const whole = {
     get implementation() { return { hasFeature: () => true, createHTMLDocument: standIn }; },
+    get all() { return all ??= __blitz_html_dda(everything); },
   };
   // `new Audio()` is an `<audio>` that is not in the page. Nothing plays yet: it can be asked
   // to, and says it cannot.

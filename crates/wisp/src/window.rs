@@ -2763,6 +2763,23 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// `document.all` was plain `undefined`. YouTube's sanitizer lets a falsy value through
+    /// when it `!== document.all`, so every binding whose value was `undefined` got its
+    /// rejected-value marker instead, a string, and what should have been shown stayed hidden.
+    #[test]
+    fn document_all_is_there_and_says_it_is_not() {
+        let page = "<!doctype html><body><p id='out'>-</p><i name='named'></i><script>\
+            const all = document.all;\
+            document.getElementById('out').textContent = [typeof all, all === undefined, all == undefined, all == null,\
+              Boolean(all), all ? 'taken' : 'skipped', undefined !== all, all === document.all, all.length > 3,\
+              all.item(0).localName, all.namedItem('out').localName, all.namedItem('named').localName, 'all' in document].join(' ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "undefined false true true false skipped true true true html p i true");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     /// The stand-in said everything was on screen: YouTube's results page, told its "load
     /// more" marker was, fetched 28 pages of results and held 1.6 GB.
     #[test]

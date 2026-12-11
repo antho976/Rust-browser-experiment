@@ -119,6 +119,15 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // wisp: being told what changed in the tree
     register_global_fn(context, "__blitz_reactions", 1, crate::dom::reactions::set_handler);
     register_global_fn(context, "__blitz_candidates", 1, crate::dom::reactions::candidates);
+    // wisp: `__blitz_html_dda(proto)`: an object that `typeof` calls "undefined" and `if`
+    // takes for false, with that prototype. `document.all` is one in every browser, and
+    // pages lean on it: `value !== document.all` is how a sanitizer tells it from a real
+    // `undefined`, which is true of `undefined` itself only if `document.all` is something.
+    register_global_fn(context, "__blitz_html_dda", 1, |_, args, _| {
+        let proto = args.first().and_then(JsValue::as_object);
+        let data = boa_engine::builtins::is_html_dda::IsHTMLDDA;
+        Ok(boa_engine::JsObject::from_proto_and_data(proto, data).into())
+    });
     // wisp: `__blitz_random(n)`: that many bytes from the system's source of randomness, as
     // an array of numbers. What `crypto.getRandomValues` and `crypto.randomUUID` are made of.
     register_global_fn(context, "__blitz_random", 1, |_, args, context| {
