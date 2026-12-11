@@ -248,8 +248,6 @@ Things the readings showed and nobody has explained or acted on yet.
   has no `doctype`; a node moved out of one by `appendChild` rather than `adoptNode` or
   `importNode` is alive only if it is no custom element.
 - GitHub has been driven by script-made clicks only, never by a pointer in a window.
-- GitHub's repository page waits out the 20 s limit of a load for something that never
-  arrives.
 - Firefox has no fair at-rest reading (`docs/perf/REST-2026-12-10.md`); neither Firefox nor
   Chromium has been run with huge pages off, which would say how much of their memory on this
   machine is the same effect Wisp had.

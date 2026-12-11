@@ -3141,10 +3141,10 @@ mod tests {
             let refused = '';\
             try { performance.measure('nothing', 'no such mark'); } catch (error) { refused = error.name; }\
             const said = [\
-                first instanceof PerformanceMark && first instanceof PerformanceEntry, first.entryType, span.duration,\
+                first instanceof PerformanceMark && first instanceof PerformanceEntry, first.entryType, Math.round(span.duration * 1000) / 1000,\
                 performance.getEntriesByName('span')[0] === span, performance.getEntriesByType('mark').length,\
                 performance.getEntries().map((entry) => entry.name).join(' '),\
-                performance.getEntriesByName('given')[0].duration, performance.getEntriesByName('second')[0].detail.why, refused,\
+                Math.round(performance.getEntriesByName('given')[0].duration * 1000) / 1000, performance.getEntriesByName('second')[0].detail.why, refused,\
             ];\
             performance.clearMarks('first');\
             performance.clearMeasures();\

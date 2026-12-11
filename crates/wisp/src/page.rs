@@ -253,7 +253,10 @@ impl Loader {
             document.poll();
             document.inner_mut().resolve_at_time_origin();
             times.passes += 1;
-            let timer = document.next_timer().filter(|_| t.elapsed() < horizon);
+            // A timer due beyond the horizon will not be run: it is no reason to wait. (It
+            // was one: a page with a timer half a minute off held a headless load for the
+            // whole 20 s, and every GitHub page has one.)
+            let timer = document.next_timer().filter(|due| t.elapsed() + *due < horizon);
             // What a script has asked the network for is part of the page: wait for it too.
             if self.net.provider.is_empty() && timer.is_none() && document.pending_fetches() == 0 {
                 break;
@@ -354,6 +357,27 @@ mod tests {
             }
         });
         (root, asked)
+    }
+
+    /// A page with a timer far off was waited on until the load's time ran out.
+    #[test]
+    fn a_timer_beyond_the_horizon_does_not_hold_a_load() {
+        let dir = std::env::temp_dir().join(format!("wisp-far-timer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("far.html");
+        std::fs::write(
+            &file,
+            "<!doctype html><p id='out'>-</p><script>\
+             setTimeout(() => { document.getElementById('out').textContent = 'late'; }, 30000);\
+             setTimeout(() => { document.getElementById('out').textContent = 'soon'; }, 50);</script>",
+        )
+        .unwrap();
+        let began = Instant::now();
+        let mut page = Loader::new(None).load(&Url::from_file_path(&file).unwrap(), viewport(800, 600, 1.0)).expect("the page loads");
+        assert!(began.elapsed() < Duration::from_secs(5), "the load took {:?}", began.elapsed());
+        assert_eq!(page.document.eval("document.getElementById('out').textContent").as_deref(), Some("soon"));
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// One visit by a browser that has just started.

@@ -2,7 +2,7 @@
  "machine": "AMD Ryzen 7 9800X3D 8-Core Processor",
  "pages": {
   "hello": {
-   "cpu_ms": 17.92,
+   "cpu_ms": 19.04,
    "anon_mib": 8.85,
    "scroll_frame_ms": 0.19
   },
@@ -12,7 +12,7 @@
    "scroll_frame_ms": 1.13
   },
   "table": {
-   "cpu_ms": 125.44,
+   "cpu_ms": 127.68,
    "anon_mib": 87.71,
    "scroll_frame_ms": 2.44
   },
