@@ -81,6 +81,65 @@ pub fn compute_root_layout(
     root: NodeId,
     available_space: Size<AvailableSpace>,
 ) {
+    // wisp: note whether anything had to be computed, for `round_layout`
+    #[cfg(feature = "std")]
+    let computed_before = unchanged::computed();
+    compute_root_layout_inner(tree, root, available_space);
+    #[cfg(feature = "std")]
+    unchanged::note(root, unchanged::computed() == computed_before);
+}
+
+/// wisp: a tree whose layout was asked for again and found whole in the caches.
+///
+/// A page's scripts ask where a box is far more often than anything moves: every such
+/// question has the embedder run layout, which finds every answer cached, and then rounding,
+/// which walked the whole tree again to write the numbers it wrote the time before. On
+/// YouTube's watch page that walk was a fifth of the CPU of a load
+/// (`docs/perf/LAYOUT-2026-12-11.md`).
+///
+/// A layout that is computed, not found in a cache, is counted. `compute_root_layout` says
+/// whether the count moved while it ran; if it did not, no unrounded layout under that root
+/// has changed since the tree was last rounded, and the `round_layout` that follows has
+/// nothing to do. The note is taken by the first `round_layout` after it, whatever its root,
+/// so it can never speak for a layout pass other than the one just before.
+#[cfg(feature = "std")]
+mod unchanged {
+    use crate::tree::NodeId;
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static COMPUTED: Cell<u64> = const { Cell::new(0) };
+        static ROOT: Cell<Option<NodeId>> = const { Cell::new(None) };
+    }
+
+    /// A layout was computed rather than found.
+    #[inline]
+    pub(super) fn count() {
+        COMPUTED.with(|computed| computed.set(computed.get().wrapping_add(1)));
+    }
+
+    /// How many layouts have been computed on this thread.
+    pub(super) fn computed() -> u64 {
+        COMPUTED.with(Cell::get)
+    }
+
+    /// The layout pass of `root` is over; `unchanged` if it computed nothing.
+    pub(super) fn note(root: NodeId, unchanged: bool) {
+        ROOT.with(|noted| noted.set(unchanged.then_some(root)));
+    }
+
+    /// True once, if the layout pass just before was of `root` and computed nothing.
+    pub(super) fn take(root: NodeId) -> bool {
+        ROOT.with(|noted| noted.take()) == Some(root)
+    }
+}
+
+/// wisp: `compute_root_layout` itself, as it was.
+fn compute_root_layout_inner(
+    tree: &mut (impl crate::tree::LayoutContainingBlock + CacheTree),
+    root: NodeId,
+    available_space: Size<AvailableSpace>,
+) {
     let style = tree.get_core_container_style(root);
     let position = style.position();
     let direction = style.direction();
@@ -352,6 +411,9 @@ where
 
     debug_log_node!(inputs);
 
+    // wisp: something under the root is being worked out anew
+    #[cfg(feature = "std")]
+    unchanged::count();
     let computed_size_and_baselines = compute_uncached(tree, node, inputs);
 
     // Cache result
@@ -376,6 +438,12 @@ where
 /// In order to prevent innacuracies caused by rounding already-rounded values, we read from `unrounded_layout`
 /// and write to `final_layout`.
 pub fn round_layout(tree: &mut impl RoundTree, node_id: NodeId) {
+    // wisp: nothing was computed in the layout pass just before: what was rounded last time
+    // still stands.
+    #[cfg(feature = "std")]
+    if unchanged::take(node_id) && tree.rounds_every_layout() {
+        return;
+    }
     return round_layout_inner(tree, node_id, 0.0, 0.0);
 
     /// Recursive function to apply rounding to all descendents

@@ -3016,6 +3016,49 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// Asking where a box is runs layout, and rounding after it. Rounding is skipped when
+    /// that layout found every answer cached (`vendor/taffy`, `unchanged`): the numbers must
+    /// be the same when asked twice, and must follow a change made between two questions.
+    #[test]
+    fn where_a_box_is_follows_every_change() {
+        let page = "<!doctype html><body style='margin:0'><p id='out' style='margin:0;height:20px;overflow:hidden'>-</p>\
+            <div id='row' style='display:flex;width:301px'><div id='a' style='flex:1;height:10.4px'></div><div id='b' style='flex:1;height:10.4px'></div></div>\
+            <div id='below' style='height:5px'></div><script>\
+            const at = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(','); };\
+            const said = [at('b'), at('b'), at('below')];\
+            document.getElementById('row').style.width = '400px';\
+            said.push(at('b'), at('b'));\
+            document.getElementById('a').style.height = '30.6px';\
+            said.push(at('below'), at('below'));\
+            document.getElementById('out').textContent = said.join(' | ');\
+            said.length = 0;\
+            said.push(at('below'));\
+            document.getElementById('row').remove();\
+            said.push(at('below'), at('below'));\
+            document.getElementById('out').textContent += ' | ' + said.join(' | ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let browser = browser_at(root);
+        let first = text_of(&browser, "out");
+        let parts: Vec<&str> = first.split(" | ").collect();
+        assert_eq!(parts.len(), 10, "{first}");
+        // The same question twice has the same answer.
+        assert_eq!(parts[0], parts[1], "{first}");
+        assert_eq!(parts[3], parts[4], "{first}");
+        assert_eq!(parts[5], parts[6], "{first}");
+        assert_eq!(parts[8], parts[9], "{first}");
+        // The second box starts half way along the row, and moves when the row widens.
+        let number = |part: &str, at: usize| part.split(',').nth(at).unwrap().parse::<f64>().unwrap();
+        assert!((number(parts[0], 0) - 150.5).abs() <= 0.5, "{first}");
+        assert_eq!(number(parts[3], 0), 200.0, "{first}");
+        // What is below moves down when the row grows (10.4 to 30.6 under a top of 20), and
+        // up to where the row was when the row is gone.
+        assert!((number(parts[2], 1) - 30.4).abs() <= 0.5, "{first}");
+        assert!((number(parts[5], 1) - 50.6).abs() <= 0.5, "{first}");
+        assert_eq!(number(parts[7], 1), number(parts[5], 1), "{first}");
+        assert_eq!(number(parts[8], 1), 20.0, "{first}");
+    }
+
     /// A promise rejected with nobody to hear of it was dropped in silence: an `async`
     /// function that threw just stopped, and nothing said why a page went quiet.
     #[test]

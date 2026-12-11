@@ -35,7 +35,7 @@ tokio = { version = "1.42", features = ["rt-multi-thread", "time"] }
 url = "2.5"
 encoding_rs = "0.8"
 libc = "0.2"
-pprof = { version = "0.15", features = ["flamegraph"], optional = true }
+pprof = { version = "0.15", features = ["flamegraph", "framehop-unwinder"], optional = true }
 mimalloc = { version = "0.1.48", optional = true, default-features = false }
 # The same allocator's own interface, for its purge setting and `mi_collect`.
 libmimalloc-sys = { version = "0.1.49", optional = true, default-features = false, features = ["extended"] }

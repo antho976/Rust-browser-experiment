@@ -291,6 +291,13 @@ pub trait RoundTree: TraverseTree {
     /// Get the nth out-of-flow box whose containing block is `node_id`
     /// (as recorded by [`LayoutContainingBlock::add_hoisted_children`])
     fn get_hoisted_child_id(&self, node_id: NodeId, index: usize) -> NodeId;
+    /// wisp: whether every layout pass of this tree is followed by a rounding of it. Where
+    /// that holds, a rounding that follows a pass which computed nothing is skipped: what the
+    /// last one wrote still stands. A tree that may be laid out without being rounded says
+    /// `false`.
+    fn rounds_every_layout(&self) -> bool {
+        true
+    }
 }
 
 /// Trait used by the `print_tree` method which prints a debug representation

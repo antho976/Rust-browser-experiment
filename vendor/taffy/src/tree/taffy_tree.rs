@@ -571,6 +571,11 @@ where
         self.taffy.nodes[node_id.into()].final_layout = *layout;
     }
 
+    /// wisp: rounding can be switched off and on again between two layouts of this tree.
+    fn rounds_every_layout(&self) -> bool {
+        false
+    }
+
     #[inline(always)]
     fn is_out_of_flow(&self, node_id: NodeId) -> bool {
         let node = &self.taffy.nodes[node_id.into()];
@@ -1021,6 +1026,25 @@ mod tests {
     use crate::style::{Dimension, Display, FlexDirection};
     use crate::style_helpers::*;
     use crate::util::sys;
+
+    /// wisp: a layout pass that computes nothing lets the rounding after it be skipped, where
+    /// a tree says every pass is rounded. This tree does not: rounding switched on between
+    /// two layouts of an unchanged tree must still round.
+    #[test]
+    fn rounding_switched_on_between_two_layouts_rounds() {
+        let mut taffy: TaffyTree<()> = TaffyTree::new();
+        let child = taffy.new_leaf(Style { size: Size { width: length(10.4), height: length(10.6) }, ..Default::default() }).unwrap();
+        let root = taffy.new_with_children(Style::default(), &[child]).unwrap();
+        taffy.disable_rounding();
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(taffy.layout(child).unwrap().size.width, 10.4);
+        taffy.enable_rounding();
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(taffy.layout(child).unwrap().size, Size { width: 10.0, height: 11.0 });
+        // And the same again, with nothing changed at all.
+        taffy.compute_layout(root, Size::MAX_CONTENT).unwrap();
+        assert_eq!(taffy.layout(child).unwrap().size, Size { width: 10.0, height: 11.0 });
+    }
 
     fn size_measure_function(
         inputs: LayoutInput,

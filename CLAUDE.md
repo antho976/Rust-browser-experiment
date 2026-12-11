@@ -64,8 +64,10 @@ that builds itself over seconds (YouTube) finish first.
 - Compare with Firefox and Chromium when the change could move the comparison
   (`bench/measure.py` with no `--browsers`).
 - Find the cost before changing code. `perf` and valgrind do not work in agent sessions on the
-  owner's machine; use `--features profile` with `WISP_PROFILE=out.svg`, and
-  `--features phase-times` for Blitz's own breakdown of a style-and-layout pass.
+  owner's machine; use `--features profile` with `WISP_PROFILE=out.svg` (it also writes
+  `out.svg.folded`, every stack with its count: `bench/stacks.py` says who calls a function
+  and what it calls), and `--features phase-times` for Blitz's own breakdown of a
+  style-and-layout pass.
 - Anything that adds a thread, a cache, a timer or a dependency states its cost at rest.
 
 ## Never open a window on the desktop
