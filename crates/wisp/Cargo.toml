@@ -22,7 +22,10 @@ blitz-net = { version = "=0.3.0-beta.7", default-features = false, features = ["
 blitz-paint = { version = "=0.3.0-beta.7", default-features = false, features = ["svg"] }
 blitz-traits = { version = "=0.3.0-beta.7", default-features = false }
 anyrender = "0.16.0"
-anyrender_vello_cpu = "0.20.0"
+anyrender_vello_cpu = { version = "0.20.0", features = ["softbuffer_window_renderer"] }
+blitz-shell = { version = "=0.3.0-beta.7", default-features = false }
+keyboard-types = "0.8"
+winit = "=0.31.0-beta.5"
 peniko = "0.6.0"
 png = "0.18"
 tokio = { version = "1.42", features = ["rt-multi-thread"] }

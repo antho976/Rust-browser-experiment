@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
+use blitz_dom::BaseDocument;
 use blitz_dom::util::Color;
 use blitz_paint::paint_scene;
 use peniko::Fill;
@@ -42,21 +43,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let px_h = (paint_height as f64 * scale) as u32;
 
     let t = Instant::now();
-    let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| {
-            scene.fill(
-                Fill::NonZero,
-                Default::default(),
-                Color::WHITE,
-                Default::default(),
-                &Rect::new(0.0, 0.0, px_w as f64, px_h as f64),
-                AntiAliasing::Enabled,
-            );
-            paint_scene(scene, page.document.as_mut(), scale, px_w, px_h, 0, 0);
-        },
-        px_w,
-        px_h,
-    );
+    let buffer = paint(page.document.as_mut(), px_w, px_h, scale);
     let paint_ms = t.elapsed().as_secs_f64() * 1000.0;
     let total_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -84,6 +71,31 @@ pub fn run(opts: Options) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Paint a document's first `width` x `height` device pixels over white, as RGBA.
+fn paint(document: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Vec<u8> {
+    render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| {
+            scene.fill(
+                Fill::NonZero,
+                Default::default(),
+                Color::WHITE,
+                Default::default(),
+                &Rect::new(0.0, 0.0, width as f64, height as f64),
+                AntiAliasing::Enabled,
+            );
+            paint_scene(scene, document, scale, width, height, 0, 0);
+        },
+        width,
+        height,
+    )
+}
+
+/// Paint a document and write it as a PNG.
+pub fn shot(document: &mut BaseDocument, path: &str, width: u32, height: u32, scale: f64) -> Result<(), String> {
+    let buffer = paint(document, width, height, scale);
+    write_png(Path::new(path), &buffer, width, height)
 }
 
 fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {

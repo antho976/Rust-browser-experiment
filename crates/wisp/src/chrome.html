@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+<title>Wisp</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; background: #0e0e10; color: #e4e4e7; font: 13px system-ui, sans-serif; }
+  #bar { flex: none; display: flex; align-items: center; gap: 2px; padding: 6px 8px; }
+  button { width: 30px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: #c4c4cc; font: 17px system-ui, sans-serif; }
+  button:hover { background: #1f1f23; }
+  button[disabled] { color: #47474f; background: transparent; }
+  #url { flex: 1; height: 28px; margin-left: 6px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: #18181b; color: #e4e4e7; font: 13px system-ui, sans-serif; outline: none; }
+  #url:focus { border-color: #5b9cf5; }
+  #progress { flex: none; height: 2px; background: transparent; }
+  #progress.on { background: #5b9cf5; }
+  #page { flex: 1; min-height: 0; background: #fff; }
+</style>
+</head>
+<body>
+  <div id="bar">
+    <button id="back" title="Back" disabled>&#x2039;</button>
+    <button id="forward" title="Forward" disabled>&#x203A;</button>
+    <button id="reload" title="Reload">&#x21BB;</button>
+    <input id="url" type="text" spellcheck="false">
+  </div>
+  <div id="progress"></div>
+  <div id="page"></div>
+</body>
+</html>

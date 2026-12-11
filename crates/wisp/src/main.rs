@@ -1,10 +1,12 @@
 //! Wisp: a browser built to use as little CPU and memory as it can.
 
+mod address;
 mod headless;
 mod page;
 #[cfg(feature = "profile")]
 mod profile;
 mod stats;
+mod window;
 
 use std::process::ExitCode;
 
@@ -15,12 +17,13 @@ use url::Url;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const USAGE: &str = "\
-wisp --headless [options] <url or file>
+wisp [options] <url or file>
 
-  --headless            load and paint with no window (the only mode so far)
+  --headless            load and paint with no window, then exit
   --screenshot <png>    write what was painted
   --full-page[=<px>]    paint the whole page, up to <px> CSS pixels tall (default 8000)
   --size <w>x<h>        viewport in CSS pixels (default 1280x800)
+  --fullscreen          open the window fullscreen
   --scale <n>           device pixels per CSS pixel (default 1)
   --stats               print one line of JSON: phase times, memory, CPU
 ";
@@ -41,22 +44,32 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(opts: headless::Options) -> Result<(), String> {
+fn run(mode: Mode) -> Result<(), String> {
     #[cfg(feature = "profile")]
     let _profile = profile::Session::from_env();
-    headless::run(opts)
+    match mode {
+        Mode::Headless(opts) => headless::run(opts),
+        Mode::Window { url, width, height, fullscreen } => window::run(url, width, height, fullscreen),
+    }
 }
 
-fn parse(args: impl Iterator<Item = String>) -> Result<headless::Options, String> {
+enum Mode {
+    Headless(headless::Options),
+    Window { url: Url, width: u32, height: u32, fullscreen: bool },
+}
+
+fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
     let mut args = args.peekable();
     let (mut width, mut height, mut scale) = (1280u32, 800u32, 1.0f32);
     let (mut headless, mut full_page, mut screenshot, mut print_stats) = (false, None, None, false);
+    let mut fullscreen = false;
     let mut target = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--headless" => headless = true,
             "--stats" => print_stats = true,
+            "--fullscreen" => fullscreen = true,
             "--full-page" => full_page = Some(8000),
             "--screenshot" => screenshot = Some(args.next().ok_or("--screenshot needs a path")?),
             "--size" => {
@@ -76,25 +89,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<headless::Options, String
         }
     }
 
-    if !headless {
-        return Err("only --headless exists so far".into());
-    }
     let target = target.ok_or("no url given")?;
-    Ok(headless::Options { url: to_url(&target)?, width, height, scale, full_page, screenshot, print_stats })
-}
-
-/// A URL as typed: a scheme is kept, a path on disk becomes `file:`, anything else gets `https:`.
-fn to_url(input: &str) -> Result<Url, String> {
-    // A one-letter scheme is a Windows drive, not a URL.
-    if let Ok(url) = Url::parse(input)
-        && url.scheme().len() > 1
-    {
-        return Ok(url);
+    if !headless {
+        if full_page.is_some() || screenshot.is_some() || print_stats {
+            return Err("--screenshot, --full-page and --stats need --headless".into());
+        }
+        return Ok(Mode::Window { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, fullscreen });
     }
-    let path = std::path::Path::new(input);
-    if path.exists() {
-        let abs = path.canonicalize().map_err(|e| format!("{input}: {e}"))?;
-        return Url::from_file_path(abs).map_err(|()| format!("{input}: not a usable path"));
-    }
-    Url::parse(&format!("https://{input}")).map_err(|e| format!("{input}: {e}"))
+    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats }))
 }

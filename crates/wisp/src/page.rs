@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use blitz_dom::DocumentConfig;
 use blitz_html::HtmlDocument;
 use blitz_net::Provider;
-use blitz_traits::net::Request;
+use blitz_traits::net::{NetHandler, NetProvider, NetWaker, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use url::Url;
 
@@ -36,9 +36,55 @@ pub struct Page {
     pub times: LoadTimes,
 }
 
+/// The network: a small runtime and the provider every document fetches through.
+pub struct Net {
+    pub runtime: tokio::runtime::Runtime,
+    pub provider: Arc<Provider>,
+    documents: Arc<OnRuntime>,
+}
+
+impl Net {
+    /// `waker` is called, from a network thread, each time a document's resource lands.
+    pub fn new(waker: Arc<dyn NetWaker>) -> Self {
+        // Two workers: the network is waiting, not computing.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("wisp-net")
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let provider = {
+            let _guard = runtime.enter();
+            Arc::new(Provider::new(Some(waker)))
+        };
+        let documents =
+            Arc::new(OnRuntime { handle: runtime.handle().clone(), provider: Arc::clone(&provider) });
+        Self { runtime, provider, documents }
+    }
+
+    /// The provider to hand a document for its stylesheets, images and fonts.
+    pub fn for_documents(&self) -> Arc<dyn NetProvider> {
+        Arc::clone(&self.documents) as _
+    }
+}
+
+/// A document asks for a resource from whatever thread is laying it out, at any time: during a
+/// redraw, long after the load. The provider spawns onto the runtime, so the runtime is entered
+/// here rather than trusting every caller to have done it.
+struct OnRuntime {
+    handle: tokio::runtime::Handle,
+    provider: Arc<Provider>,
+}
+
+impl NetProvider for OnRuntime {
+    fn fetch(&self, doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let _guard = self.handle.enter();
+        self.provider.fetch(doc_id, request, handler);
+    }
+}
+
 pub struct Loader {
-    runtime: tokio::runtime::Runtime,
-    net: Arc<Provider>,
+    net: Net,
     woken: Receiver<()>,
 }
 
@@ -47,31 +93,21 @@ const RESOURCE_BUDGET: Duration = Duration::from_secs(20);
 
 impl Loader {
     pub fn new() -> Self {
-        // Two workers: the network is waiting, not computing.
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("wisp-net")
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
         let (tx, woken) = mpsc::channel();
-        let net = {
-            let _guard = runtime.enter();
-            Arc::new(Provider::new(Some(Arc::new(move |_doc: usize| {
-                let _ = tx.send(());
-            }))))
-        };
-        Self { runtime, net, woken }
+        let net = Net::new(Arc::new(move |_doc: usize| {
+            let _ = tx.send(());
+        }));
+        Self { net, woken }
     }
 
     pub fn load(&self, url: &Url, viewport: Viewport) -> Result<Page, String> {
-        let _guard = self.runtime.enter();
         let mut times = LoadTimes::default();
 
         let t = Instant::now();
         let (final_url, body) = self
+            .net
             .runtime
-            .block_on(self.net.fetch_async(Request::get(url.clone())))
+            .block_on(self.net.provider.fetch_async(Request::get(url.clone())))
             .map_err(|e| format!("{url}: {e}"))?;
         times.fetch_ms = ms(t);
 
@@ -81,7 +117,7 @@ impl Loader {
             &html,
             DocumentConfig {
                 base_url: Some(final_url.clone()),
-                net_provider: Some(Arc::clone(&self.net) as _),
+                net_provider: Some(self.net.for_documents()),
                 viewport: Some(viewport),
                 ..Default::default()
             },
@@ -97,12 +133,12 @@ impl Loader {
         loop {
             document.resolve_at_time_origin();
             times.passes += 1;
-            if self.net.is_empty() {
+            if self.net.provider.is_empty() {
                 break;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                times.unfinished = self.net.count();
+                times.unfinished = self.net.provider.count();
                 break;
             }
             let _ = self.woken.recv_timeout(left);
