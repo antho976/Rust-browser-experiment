@@ -2592,6 +2592,37 @@ mod tests {
     }
 
     #[test]
+    fn elements_nest_deeper_than_the_engine_allowed_and_a_page_cannot_run_out_the_stack() {
+        // Each element adds the next inside its own `connectedCallback`: seven calls a level,
+        // so the engine's own limit of 512 stopped this before 110 levels. The second script
+        // nests without end, and must be stopped as an error of the page's, not end the
+        // process.
+        let page = "<!doctype html><body><p id='deep'>-</p><p id='after'>-</p><script>\
+            let made = 0;\
+            class Deep extends HTMLElement {\
+              connectedCallback() { if (++made < 110) this.appendChild(document.createElement('x-deep')); }\
+            }\
+            customElements.define('x-deep', Deep);\
+            document.body.appendChild(document.createElement('x-deep'));\
+            document.getElementById('deep').textContent = made + ' ' + document.querySelectorAll('x-deep x-deep').length;\
+        </script><script>\
+            let down = 0;\
+            const fall = () => { down++; [0].forEach(fall); };\
+            setTimeout(() => { document.getElementById('after').textContent = 'stopped at ' + (down > 250 ? 'a limit' : down); }, 0);\
+            fall();\
+        </script>";
+        // As much stack as the thread a page's scripts really run on.
+        let run = move || {
+            let root = serve(vec![("/", NONE, 200, page.into())]);
+            let mut browser = browser_at(root);
+            wait_for_text(&mut browser, "deep", "110 109");
+            wait_for_text(&mut browser, "after", "stopped at a limit");
+            assert_eq!(active(&browser).js_errors, 1);
+        };
+        std::thread::Builder::new().stack_size(PAGE_STACK).spawn(run).unwrap().join().unwrap();
+    }
+
+    #[test]
     fn a_mutation_observer_is_told_what_changed() {
         let page = "<!doctype html><body><div id='box' class='a'><span id='word'>one</span></div><div id='other'></div>\
             <p id='sync'>-</p><p id='seen'>-</p><p id='after'>-</p><script>\

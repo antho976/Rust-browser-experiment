@@ -255,6 +255,12 @@ impl Scripted {
         }
         let (tx, rx) = mpsc::channel();
         let mut document = self.document.with_fetcher(Fetcher { sources, net, wake, tx, rx });
+        let limits = document.runtime_limits_mut();
+        let depth = script_depth();
+        limits.set_recursion_limit(depth);
+        // The engine's other limit, on the values calls in progress hold: its default allows
+        // 20 a call.
+        limits.set_stack_size_limit(depth * 32);
         document.eval(include_str!("prelude.js"));
         let prelude_ms = began.elapsed().as_secs_f64() * 1e3;
         document.execute_scripts();
@@ -328,6 +334,61 @@ struct Fetcher {
 
 /// How long a script's own request may take: holding the page for an `import`, or before a
 /// `fetch()` is told it failed.
+/// The most calls a page's scripts may have in progress. The engine's own limit is 512, and a
+/// page of nested custom elements, each building its children inside the call that added it,
+/// passes that: YouTube's does.
+const DEEPEST: usize = 4096;
+
+/// The thread's stack set aside for each of those calls. A call from script to script takes
+/// none, but one that goes through a native function and back does, and a page that nests
+/// without end must be stopped by the engine's count before the thread's stack runs out,
+/// which would end the process. Measured over thirty-four ways of calling back (an array's
+/// `forEach`, a getter, `eval`, an element's callbacks, ...), the dearest is the reviver of
+/// `JSON.parse`: 0.95 KiB a call in an optimized build and 4.2 KiB in an unoptimized one.
+/// Twice that is set aside.
+const CALL_STACK: usize = if cfg!(debug_assertions) { 8 << 10 } else { 2 << 10 };
+
+/// How many calls deep scripts may nest on this thread: what its stack has room for, up to
+/// `DEEPEST`. 4,096 on the 8 MiB a window's thread has; fewer on a smaller stack, such as a
+/// test's 2 MiB.
+fn script_depth() -> usize {
+    thread_local! {
+        /// Asked once a thread: for the first thread of a process the C library reads
+        /// `/proc/self/maps` to answer.
+        static FLOOR: Option<usize> = stack_floor();
+    }
+    let here = 0u8;
+    let at = std::hint::black_box(&here) as *const u8 as usize;
+    match FLOOR.with(|floor| *floor) {
+        Some(floor) => (at.saturating_sub(floor) / CALL_STACK).clamp(64, DEEPEST),
+        // Not known: the engine's own limit.
+        None => 512,
+    }
+}
+
+/// The lowest address of this thread's stack.
+#[cfg(target_os = "linux")]
+fn stack_floor() -> Option<usize> {
+    // SAFETY: the attributes are written by `pthread_getattr_np` before they are read, and
+    // freed once; the two out-pointers are to locals.
+    unsafe {
+        let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+        if libc::pthread_getattr_np(libc::pthread_self(), attributes.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let mut attributes = attributes.assume_init();
+        let (mut floor, mut size) = (std::ptr::null_mut(), 0usize);
+        let known = libc::pthread_attr_getstack(&attributes, &mut floor, &mut size) == 0;
+        libc::pthread_attr_destroy(&mut attributes);
+        known.then_some(floor as usize)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stack_floor() -> Option<usize> {
+    None
+}
+
 const SCRIPT_FETCH_BUDGET: Duration = Duration::from_secs(10);
 
 impl ScriptFetcher for Fetcher {
