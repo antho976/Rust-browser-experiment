@@ -2704,6 +2704,42 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_of_many_names_finds_each_one() {
+        // The engine's scopes are searched through an index once they hold more than a
+        // handful of names (vendor/boa_ast). Everything a scope is asked must come out the
+        // same as from a search in order: names declared late, names shadowed by an inner
+        // scope, names a closure keeps, a constant that refuses to change, a name used
+        // before `let` makes it, and `eval` making and finding names.
+        let mut script = String::from("function big() {\n");
+        for at in 0..40 {
+            script.push_str(&format!("  var v{at} = {at};\n"));
+        }
+        script.push_str(
+            "  let later = v0 + v39 + v17;\n\
+               const fixed = 'fixed';\n\
+               function inner(v3) { var v5 = 'shadow'; return [v3, v5, v38, fixed, typeof missing].join(','); }\n\
+               const keep = () => v20 + v21;\n\
+               v20 = 100;\n\
+               let refused = 'changed'; try { fixed = 1; } catch (error) { refused = error.name; }\n\
+               let early = 'read'; try { tooSoon; } catch (error) { early = error.name; }\n\
+               let tooSoon = 1;\n\
+               eval('var made = v39 + 1; v1 = 11;');\n\
+               { let v2 = 'block'; var seen = v2; }\n\
+               return [later, inner('arg'), keep(), refused, early, made, v1, seen, v2].join(' ');\n\
+             }\n",
+        );
+        for at in 0..30 {
+            script.push_str(&format!("var top{at} = {at}; let own{at} = top{at} * 2;\n"));
+        }
+        script.push_str("document.getElementById('out').textContent = big() + ' ' + (top29 + own29 + top0);\n");
+        let page = format!("<!doctype html><body><p id='out'>-</p><script>\n{script}</script>");
+        let root = serve(vec![("/", NONE, 200, page)]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "56 arg,shadow,38,fixed,undefined 121 TypeError ReferenceError 40 11 block 2 87");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
     fn a_mutation_observer_is_told_what_changed() {
         let page = "<!doctype html><body><div id='box' class='a'><span id='word'>one</span></div><div id='other'></div>\
             <p id='sync'>-</p><p id='seen'>-</p><p id='after'>-</p><script>\

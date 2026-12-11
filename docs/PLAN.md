@@ -90,9 +90,10 @@ methods, headers and bodies under a same-origin rule (CORS, no cookies across or
 then custom elements that come to life, a `MutationObserver` that reports, scripts a script
 adds, `Range`, the DOM's prototypes as pages expect them, each element with the properties
 of its own tag only, request bodies as bytes. **YouTube's home page renders**, with no script
-errors, at 20.6 s of CPU and 475 MiB; GitHub shows its header and file list and stops on four
-errors. Next: a profile of YouTube's page, then `crypto` and `Intl` for GitHub, then
-YouTube's watch and search pages.
+errors, at about 6 s of CPU (20.6 before the engine's scopes got an index,
+`docs/perf/SCOPES-2026-12-11.md`) and 480 MiB; GitHub shows its header and file list and
+stops on four errors. Next: more of YouTube's page under the profiler, its memory first, then
+`crypto` and `Intl` for GitHub, then YouTube's watch and search pages.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -190,8 +191,10 @@ Things the readings showed and nobody has explained or acted on yet.
 - `--stats` reads memory without collecting the engine's garbage first, so a small change in
   script can move the reading by more than it holds. A reading after a forced collection
   would be the steadier number to compare builds by.
-- YouTube's home page costs 20.6 s of CPU and 475 MiB (`docs/perf/SITES-2026-12-11.md`).
-  Not profiled.
+- YouTube's home page costs about 6 s of CPU and 480 MiB. The CPU was profiled once
+  (`docs/perf/SCOPES-2026-12-11.md`); the memory never.
+- A script with n names in one function still costs more than n: 8,000 names take 151 ms of
+  script time and 32,000 take 1,827 ms (`bench/gen_names.py`). Not profiled.
 - What a server answers is handed to a script as text: `arrayBuffer()` and a binary
   `XMLHttpRequest` get the text's bytes back, which is wrong for anything that is not text.
 - A headless load of YouTube's home page reports a document height of 0 once the page has

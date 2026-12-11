@@ -81,7 +81,8 @@ marked `wisp:` in its source, listed in `vendor/README.md`, and the measurement 
 `docs/perf/`. The Blitz crates are pinned to one git revision; two of them (`blitz-net`,
 `blitz-vibey-script`) are carried in `vendor/` as copies of that revision: move them all
 together. Those two are workspace members, so `cargo test` and clippy cover them, the
-bindings' own upstream tests included.
+bindings' own upstream tests included. One crate of the script engine (`boa_ast`) is carried
+the same way, patched in by the engine's git address, and is a member too.
 
 ## Commits
 
