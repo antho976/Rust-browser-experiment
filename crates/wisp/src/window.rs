@@ -2763,6 +2763,33 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// Blitz wrote an element with no children as `<p />`, which HTML reads back as a `<p>`
+    /// left open.
+    #[test]
+    fn markup_read_from_an_element_reads_back_as_the_same_tree() {
+        let page = "<!doctype html><body><p id='out'>-</p><div id='from'><p></p><br><img alt='a&quot;b'><x-y></x-y>\
+            <span>t &amp; &lt;u&gt;&nbsp;</span><!-- note --><input disabled><svg viewBox='0 0 1 1'><path d='M0 0'/></svg>\
+            <template><i></i><template><b>n</b></template></template><script type='text/plain'>1 < 2 && 3</script></div>\
+            <script>\
+            const from = document.getElementById('from'), to = document.createElement('div');\
+            to.innerHTML = from.innerHTML;\
+            const shape = (node) => [...node.childNodes].map((child) => child.nodeName).join();\
+            document.getElementById('out').textContent = [to.innerHTML === from.innerHTML, shape(to) === shape(from), to.childNodes.length,\
+              document.createElement('div').outerHTML, document.createElement('br').outerHTML, from.firstChild.outerHTML,\
+              to.querySelector('template').innerHTML, to.querySelector('span').outerHTML, to.querySelector('img').outerHTML,\
+              to.querySelector('script').outerHTML].join(' ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "true true 10 <div></div> <br> <p></p> <i></i><template><b>n</b></template> \
+             <span>t &amp; &lt;u&gt;&nbsp;</span> <img alt=\"a&quot;b\"> <script type=\"text/plain\">1 < 2 && 3</script>",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     /// A shadow tree exists for scripts and is not drawn: the element keeps showing its own
     /// children.
     #[test]

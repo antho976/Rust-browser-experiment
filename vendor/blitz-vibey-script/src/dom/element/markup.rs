@@ -61,14 +61,92 @@ pub(super) fn get_inner_html(
     let node_id = template_contents(&ctx, node_id).unwrap_or(node_id);
     let doc = ctx.doc.borrow();
     let mut html = String::new();
-    if let Some(node) = doc.get_node(node_id) {
-        for child_id in &node.children {
-            if let Some(child) = doc.get_node(*child_id) {
-                child.write_outer_html(&mut html);
-            }
+    write_children(&doc, node_id, &mut html);
+    Ok(js_str(&html))
+}
+
+// wisp: markup as HTML writes it. Blitz's own writer is XML's: an element with no children
+// came out as `<p />`, which read back as HTML is a `<p>` left open, so a page that set
+// markup it had just read got another tree; comments and a template's contents were left
+// out.
+
+/// The elements HTML writes with no end tag.
+const VOID: &[&str] = &[
+    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
+    "keygen", "link", "meta", "param", "source", "track", "wbr",
+];
+/// The elements whose text is written as it is.
+const RAW_TEXT: &[&str] = &["style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext"];
+
+fn escape(text: &str, attribute: bool, out: &mut String) {
+    for char in text.chars() {
+        match char {
+            '&' => out.push_str("&amp;"),
+            '\u{a0}' => out.push_str("&nbsp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if attribute => out.push_str("&quot;"),
+            other => out.push(other),
         }
     }
-    Ok(js_str(&html))
+}
+
+fn write_children(doc: &blitz_dom::BaseDocument, node_id: blitz_dom::NodeId, out: &mut String) {
+    let Some(node) = doc.get_node(node_id) else { return };
+    for child in &node.children {
+        write_node(doc, *child, out);
+    }
+}
+
+fn write_node(doc: &blitz_dom::BaseDocument, node_id: blitz_dom::NodeId, out: &mut String) {
+    use blitz_dom::NodeData;
+    let Some(node) = doc.get_node(node_id) else { return };
+    let html = blitz_dom::ns!(html);
+    match &node.data {
+        NodeData::Element(element) => {
+            let name: &str = &element.name.local;
+            out.push('<');
+            out.push_str(name);
+            for attribute in element.attrs() {
+                out.push(' ');
+                if let Some(prefix) = &attribute.name.prefix {
+                    out.push_str(prefix);
+                    out.push(':');
+                }
+                out.push_str(&attribute.name.local);
+                out.push_str("=\"");
+                escape(&attribute.value, true, out);
+                out.push('"');
+            }
+            out.push('>');
+            if element.name.ns == html && VOID.contains(&name) {
+                return;
+            }
+            // A template's children are its contents.
+            write_children(doc, element.template_contents.unwrap_or(node_id), out);
+            out.push_str("</");
+            out.push_str(name);
+            out.push('>');
+        }
+        NodeData::Text(text) => {
+            let raw = node
+                .parent
+                .and_then(|parent| doc.get_node(parent))
+                .and_then(|parent| parent.element_data())
+                .is_some_and(|parent| parent.name.ns == html && RAW_TEXT.contains(&&*parent.name.local));
+            if raw {
+                out.push_str(&text.content);
+            } else {
+                escape(&text.content, false, out);
+            }
+        }
+        NodeData::Comment { contents } => {
+            out.push_str("<!--");
+            out.push_str(contents);
+            out.push_str("-->");
+        }
+        _ => write_children(doc, node_id, out),
+    }
 }
 
 pub(super) fn set_inner_html(
@@ -158,9 +236,7 @@ pub(super) fn get_outer_html(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let doc = ctx.doc.borrow();
-    let html = doc
-        .get_node(node_id)
-        .map(|node| node.outer_html())
-        .unwrap_or_default();
+    let mut html = String::new();
+    write_node(&doc, node_id, &mut html);
     Ok(js_str(&html))
 }
