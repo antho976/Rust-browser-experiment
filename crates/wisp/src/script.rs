@@ -16,8 +16,7 @@ use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_net::Provider;
 use blitz_traits::net::Request;
 use blitz_traits::shell::{ShellProvider, Viewport};
-use blitz_net::ProviderError;
-use blitz_vibey_script::{DefaultScriptFetcher, FetchAnswer, FetchError, ScriptDocument, ScriptFetcher};
+use blitz_vibey_script::{DefaultScriptFetcher, FetchAnswer, FetchError, FetchRequest, ScriptDocument, ScriptFetcher};
 use std::sync::mpsc::{self, Receiver, Sender};
 use tokio::runtime::Handle;
 use url::Url;
@@ -219,6 +218,7 @@ impl Scripted {
         let external = self.wanted.len();
         let (tx, rx) = mpsc::channel();
         let mut document = self.document.with_fetcher(Fetcher { sources, net, wake, tx, rx });
+        document.eval(&PARTS);
         document.eval(include_str!("prelude.js"));
         let prelude_ms = began.elapsed().as_secs_f64() * 1e3;
         document.execute_scripts();
@@ -258,6 +258,35 @@ fn can_run_script(document: &BaseDocument) -> bool {
     })
 }
 
+/// The parts of the prelude a page seldom needs, as the text of a script that hands them to
+/// it as strings. The prelude compiles one when a page first names what it holds, so a page
+/// that never does is spared the compiling (about 0.1 ms a kilobyte, on every page).
+static PARTS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let parts = [
+        ("events", include_str!("prelude/events.js")),
+        ("xhr", include_str!("prelude/xhr.js")),
+        ("walker", include_str!("prelude/walker.js")),
+    ];
+    let mut script = String::from("globalThis.__wisp_parts={");
+    for (name, source) in parts {
+        script.push_str(name);
+        script.push_str(":\"");
+        for character in source.chars() {
+            match character {
+                '"' => script.push_str("\\\""),
+                '\\' => script.push_str("\\\\"),
+                '\n' => script.push_str("\\n"),
+                '\r' => script.push_str("\\r"),
+                ' '..='~' => script.push(character),
+                other => script.push_str(&format!("\\u{{{:x}}}", other as u32)),
+            }
+        }
+        script.push_str("\",");
+    }
+    script.push_str("};");
+    script
+});
+
 /// Called from a network thread to get the page polled.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -295,34 +324,27 @@ impl ScriptFetcher for Fetcher {
         }
     }
 
-    fn begin(&self, id: u64, url: &Url) -> bool {
+    fn begin(&self, id: u64, request: &FetchRequest) -> bool {
         // A local file or a `data:` URL is read on the spot; only the network is worth not
         // waiting for.
-        if !matches!(url.scheme(), "http" | "https") {
+        if !matches!(request.url.scheme(), "http" | "https") {
             return false;
         }
         let (handle, provider) = &self.net;
-        let (provider, tx, wake, url) = (Arc::clone(provider), self.tx.clone(), Arc::clone(&self.wake), url.clone());
+        let (provider, tx, wake, request) = (Arc::clone(provider), self.tx.clone(), Arc::clone(&self.wake), request.clone());
         handle.spawn(async move {
-            let request = provider.fetch_async(Request::get(url.clone()));
-            let landed = |landed: &str| Url::parse(landed).unwrap_or_else(|_| url.clone());
-            let answer = match tokio::time::timeout(SCRIPT_FETCH_BUDGET, request).await {
-                Ok(Ok((at, body))) => {
-                    Ok(FetchAnswer { status: 200, url: landed(&at), text: crate::text::decode(&body).into_owned() })
-                }
-                // A server that says no has still answered.
-                Ok(Err(ProviderError::HttpStatus { status, url: at })) => {
-                    Ok(FetchAnswer { status: status.as_u16(), url: landed(&at), text: String::new() })
-                }
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(_) => Err("timed out".to_string()),
-            };
+            let asked = crate::cors::ask(&provider, request);
+            let answer = tokio::time::timeout(SCRIPT_FETCH_BUDGET, asked).await.unwrap_or_else(|_| Err("timed out".to_string()));
             // The page may be gone by now; then nobody is listening and that is fine.
             if tx.send((id, answer)).is_ok() {
                 wake();
             }
         });
         true
+    }
+
+    fn may_read_at_once(&self, document: Option<&Url>, url: &Url) -> bool {
+        crate::cors::may_read_at_once(document, url)
     }
 
     fn answers(&self) -> Vec<Answer> {

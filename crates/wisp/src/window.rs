@@ -2172,6 +2172,195 @@ mod tests {
         root
     }
 
+    /// What a test's server was asked.
+    struct Asked {
+        method: String,
+        path: String,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    impl Asked {
+        fn header(&self, name: &str) -> &str {
+            self.headers.iter().find(|(known, _)| known == name).map_or("", |(_, value)| value.as_str())
+        }
+    }
+
+    /// A web server for one test that sees the whole request and answers with a status, its
+    /// own headers and a body. Returns the address of its root.
+    fn serve_with(answer: impl Fn(&Asked) -> (u16, Vec<(&'static str, String)>, String) + Send + Sync + 'static) -> Url {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let answer = Arc::clone(&answer);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    let mut words = line.split_whitespace().map(str::to_string);
+                    let mut asked = Asked {
+                        method: words.next().unwrap_or_default(),
+                        path: words.next().unwrap_or_default(),
+                        headers: Vec::new(),
+                        body: String::new(),
+                    };
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':') {
+                            asked.headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+                        }
+                    }
+                    let mut body = vec![0; asked.header("content-length").parse().unwrap_or(0)];
+                    let _ = reader.read_exact(&mut body);
+                    asked.body = String::from_utf8_lossy(&body).into_owned();
+                    let (status, headers, body) = answer(&asked);
+                    let mut head = format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n", body.len());
+                    if !headers.iter().any(|(name, _)| *name == "content-type") {
+                        head.push_str("content-type: text/html; charset=utf-8\r\n");
+                    }
+                    for (name, value) in headers {
+                        head.push_str(&format!("{name}: {value}\r\n"));
+                    }
+                    let _ = write!(stream, "{head}\r\n{body}");
+                });
+            }
+        });
+        root
+    }
+
+    #[test]
+    fn a_script_can_send_and_reads_the_whole_answer() {
+        let page = "<!doctype html><body><p id='post'>-</p><p id='xhr'>-</p><p id='gone'>-</p><p id='off'>-</p><script>\
+            const say = (id, text) => { document.getElementById(id).textContent = text; };\
+            fetch('/echo', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Own': 'mine' }, body: JSON.stringify({ a: 1 }) })\
+              .then((answer) => answer.text().then((text) => say('post', [answer.status, answer.ok, answer.headers.get('x-said'), text].join(' '))));\
+            const xhr = new XMLHttpRequest();\
+            xhr.open('PUT', '/echo');\
+            xhr.setRequestHeader('X-Own', 'too');\
+            xhr.responseType = 'json';\
+            const states = [];\
+            xhr.onreadystatechange = () => states.push(xhr.readyState);\
+            xhr.addEventListener('load', () => say('xhr', [xhr.status, xhr.getResponseHeader('X-Said'), xhr.response.method, xhr.response.body, states.join('')].join(' ')));\
+            xhr.send('plain');\
+            const gone = new XMLHttpRequest();\
+            gone.open('GET', '/nowhere');\
+            gone.onloadend = () => say('gone', gone.status + ' ' + gone.responseText);\
+            gone.send();\
+            const stop = new AbortController();\
+            fetch('/slow', { signal: stop.signal }).catch((error) => say('off', error.name + ' ' + stop.signal.aborted));\
+            stop.abort();\
+        </script>";
+        let root = serve_with(move |asked| match asked.path.as_str() {
+            "/" => (200, vec![], page.to_string()),
+            "/echo" => (
+                201,
+                vec![("x-said", asked.header("x-own").to_string()), ("content-type", "application/json".into())],
+                format!("{{\"method\":\"{}\",\"type\":\"{}\",\"body\":{:?}}}", asked.method, asked.header("content-type"), asked.body),
+            ),
+            "/slow" => {
+                std::thread::sleep(Duration::from_millis(300));
+                (200, vec![], "late".into())
+            }
+            _ => (404, vec![], "no such thing".into()),
+        });
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "post", r#"201 true mine {"method":"POST","type":"application/json","body":"{\"a\":1}"}"#);
+        wait_for_text(&mut browser, "xhr", "201 too PUT plain 234");
+        wait_for_text(&mut browser, "gone", "404 no such thing");
+        wait_for_text(&mut browser, "off", "AbortError true");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    #[test]
+    fn another_origin_is_read_only_as_far_as_it_allows_and_without_the_cookies() {
+        // Two servers on one host: two origins, and one cookie jar between them.
+        let other = serve_with(|asked| {
+            let origin = asked.header("origin").to_string();
+            match (asked.method.as_str(), asked.path.as_str()) {
+                ("GET", "/open") => (200, vec![("access-control-allow-origin", "*".into())], format!("cookie=[{}]", asked.header("cookie"))),
+                ("GET", "/closed") => (200, vec![], "secret".into()),
+                ("GET", "/named") => (200, vec![("access-control-allow-origin", origin)], "for you".into()),
+                ("OPTIONS", "/guarded") => (
+                    204,
+                    vec![
+                        ("access-control-allow-origin", origin),
+                        ("access-control-allow-methods", "PUT".into()),
+                        ("access-control-allow-headers", asked.header("access-control-request-headers").to_string()),
+                    ],
+                    String::new(),
+                ),
+                ("PUT", "/guarded") => (200, vec![("access-control-allow-origin", origin)], format!("put {}", asked.header("x-own"))),
+                // Would answer a DELETE, and nobody is told they may send one.
+                ("OPTIONS", "/unasked") => (204, vec![], String::new()),
+                ("DELETE", "/unasked") => (200, vec![("access-control-allow-origin", "*".into())], "deleted".into()),
+                _ => (404, vec![], String::new()),
+            }
+        });
+        let page = "<!doctype html><body><p id='open'>-</p><p id='closed'>-</p><p id='named'>-</p><p id='guarded'>-</p>\
+            <p id='unasked'>-</p><p id='held'>-</p><script>\
+            const say = (id, text) => { document.getElementById(id).textContent = text; };\
+            const read = (id, path, init) => fetch('OTHER' + path, init).then((answer) => answer.text()).then((text) => say(id, text), () => say(id, 'refused'));\
+            read('open', 'open');\
+            read('closed', 'closed');\
+            read('named', 'named');\
+            read('guarded', 'guarded', { method: 'PUT', headers: { 'X-Own': 'asked first' } });\
+            read('unasked', 'unasked', { method: 'DELETE' });\
+            try { const held = new XMLHttpRequest(); held.open('GET', 'OTHERopen', false); held.send(); say('held', 'read ' + held.responseText); }\
+            catch (error) { say('held', 'refused'); }\
+        </script>"
+            .replace("OTHER", other.as_str());
+        let root = serve_with(move |asked| match asked.path.as_str() {
+            "/" => (200, vec![("set-cookie", "who=me".into())], page.clone()),
+            _ => (404, vec![], String::new()),
+        });
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "open", "cookie=[]");
+        wait_for_text(&mut browser, "closed", "refused");
+        wait_for_text(&mut browser, "named", "for you");
+        wait_for_text(&mut browser, "guarded", "put asked first");
+        wait_for_text(&mut browser, "unasked", "refused");
+        wait_for_text(&mut browser, "held", "refused");
+    }
+
+    #[test]
+    fn a_script_can_make_its_own_event_targets_and_walk_the_tree() {
+        let page = "<!doctype html><body><div id='tree'>one<b>two<!-- not this --></b><i hidden>three</i>four</div>\
+            <p id='walk'>-</p><p id='heard'>-</p><script>\
+            const walker = document.createTreeWalker(document.getElementById('tree'), NodeFilter.SHOW_TEXT, {\
+              acceptNode: (node) => (node.parentNode.hidden ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });\
+            const seen = [];\
+            while (walker.nextNode()) seen.push(walker.currentNode.data);\
+            const back = walker.previousNode().data;\
+            const elements = document.createNodeIterator(document.getElementById('tree'), NodeFilter.SHOW_ELEMENT);\
+            const names = [];\
+            for (let node; (node = elements.nextNode());) names.push(node.localName);\
+            document.getElementById('walk').textContent = seen.join(',') + ' ' + back + ' ' + names.join(',') + ' ' + (walker instanceof TreeWalker);\
+            class Bus extends EventTarget { constructor() { super(); this.count = 0; } }\
+            const bus = new Bus();\
+            const stop = new AbortController();\
+            bus.addEventListener('ping', (event) => { bus.count += event.detail; }, { signal: stop.signal });\
+            bus.addEventListener('ping', () => { bus.count += 100; }, { once: true });\
+            bus.dispatchEvent(new CustomEvent('ping', { detail: 1 }));\
+            bus.dispatchEvent(new CustomEvent('ping', { detail: 1 }));\
+            stop.abort();\
+            bus.dispatchEvent(new CustomEvent('ping', { detail: 1 }));\
+            document.getElementById('heard').textContent = [bus.count, bus instanceof EventTarget, document.body instanceof EventTarget,\
+              window instanceof EventTarget, ({}) instanceof EventTarget, new Image(3, 4).getAttribute('width')].join(' ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "walk", "one,two,four two div,b,i true");
+        wait_for_text(&mut browser, "heard", "102 true true true false 3");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     /// A browser with no window on a page from the network.
     fn browser_at(url: Url) -> Browser {
         let mut browser = Browser::new(Net::new(Arc::new(NoWake)), url);
@@ -2267,6 +2456,27 @@ mod tests {
         );
         assert_eq!(page_scroll(&browser), 300.0);
         assert!(shell.0.load(std::sync::atomic::Ordering::Relaxed) > before, "the scrolled page asked for a repaint");
+    }
+
+    #[test]
+    fn an_import_map_says_where_a_bare_module_name_comes_from() {
+        let page = "<!doctype html><body><p id='out'>-</p>\
+            <script type='importmap'>{\"imports\": {\"words\": \"/lib/words-1f3a.js\", \"kit/\": \"/lib/kit/\"}}</script>\
+            <script type='module'>\
+              import { word } from 'words';\
+              import { more } from 'kit/more.js';\
+              document.getElementById('out').textContent = word + ' ' + more + ' ' + (navigator.userAgent === '%UA%');\
+            </script>";
+        // What scripts are told and what servers are told must be the same string.
+        let page = page.replace("%UA%", blitz_net::USER_AGENT);
+        let root = serve(vec![
+            ("/", NONE, 200, page),
+            ("/lib/words-1f3a.js", NONE, 200, "export const word = import.meta.url.endsWith('/lib/words-1f3a.js') ? 'mapped' : import.meta.url;".into()),
+            ("/lib/kit/more.js", NONE, 200, "export const more = 'under a prefix';".into()),
+        ]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "mapped under a prefix true");
+        assert_eq!(active(&browser).js_errors, 0);
     }
 
     #[test]

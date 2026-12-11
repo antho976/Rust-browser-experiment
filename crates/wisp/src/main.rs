@@ -1,6 +1,7 @@
 //! Wisp: a browser built to use as little CPU and memory as it can.
 
 mod address;
+mod cors;
 mod find;
 mod fonts;
 mod headless;

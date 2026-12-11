@@ -26,6 +26,8 @@ struct PendingScript {
     node_id: blitz_dom::NodeId,
     /// wisp: when the script runs (see [`When`])
     when: When,
+    /// wisp: not a script but a `<script type="importmap">`, whose text is `inline_text`
+    import_map: bool,
 }
 
 /// wisp: when a script runs, relative to the others. The whole document is parsed before any
@@ -198,6 +200,10 @@ impl ScriptDocument {
         // the parser. The sort is stable: document order within each group.
         let mut scripts = self.collect_scripts();
         scripts.sort_by_key(|script| script.when);
+        // wisp: the page's import maps, before the first module asks for anything.
+        for map in scripts.extract_if(.., |script| script.import_map) {
+            self.runtime.add_import_map(&map.inline_text);
+        }
 
         for script in scripts {
             // HTML named element access: elements with ids are exposed as globals
@@ -407,6 +413,18 @@ impl ScriptDocument {
                         script_type.as_str(),
                         "" | "text/javascript" | "application/javascript" | "module"
                     );
+                    // wisp: an import map is not run; it is read before the modules are.
+                    if script_type == "importmap" {
+                        scripts.push(PendingScript {
+                            src: None,
+                            inline_text: node.text_content(),
+                            is_module: false,
+                            node_id,
+                            when: When::Now,
+                            import_map: true,
+                        });
+                        continue;
+                    }
                     // wisp: `nomodule` marks the fallback for engines without modules.
                     // This one has them, so it must not run both.
                     let attr = |name: &str| {
@@ -431,6 +449,7 @@ impl ScriptDocument {
                             is_module,
                             node_id,
                             when,
+                            import_map: false,
                         });
                     }
                     continue;

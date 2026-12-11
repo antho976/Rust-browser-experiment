@@ -67,7 +67,8 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     let navigator = ObjectInitializer::new(context)
         .property(
             js_string!("userAgent"),
-            js_string!("Mozilla/5.0 (compatible; Blitz)"),
+            // wisp: what the network layer sends, so a page and its server agree
+            js_string!("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"),
             Attribute::all(),
         )
         .build();

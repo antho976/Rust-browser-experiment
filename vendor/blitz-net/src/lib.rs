@@ -18,7 +18,10 @@ use http_cache_reqwest::{
     CACacheManager, Cache, CacheMode, CacheOptions, HttpCache, HttpCacheOptions,
 };
 
-const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:60.0) Gecko/20100101 Firefox/81.0";
+// wisp: a current one. Sites turn away the 2020 release this named (YouTube sends it to a
+// "supported browsers" page). It names Firefox because the CSS engine is Firefox's, and must
+// stay the string `navigator.userAgent` gives in `blitz-vibey-script`.
+pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
 /// Matches real browsers' per-origin cap of 6.
 const PER_HOST_MAX_CONCURRENT: usize = 6;
@@ -51,8 +54,24 @@ where
     tokio::spawn(fut);
 }
 
+/// wisp: a server's whole answer.
+#[derive(Debug, Clone)]
+pub struct Answer {
+    pub status: u16,
+    pub status_text: String,
+    /// The address after redirects.
+    pub url: String,
+    /// In the order the server sent them, names in lower case.
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
+}
+
 pub struct Provider {
     client: Client,
+    /// wisp: a second client with no cookie jar and no cache, for what a page's script asks
+    /// of another origin: such a request must not carry the person's cookies for that site.
+    /// Built on first use; a page that never asks across origins never pays for it.
+    stranger: std::sync::OnceLock<Client>,
     waker: Arc<dyn NetWaker>,
     per_host_limits: HostLimits,
     // wisp: only when the embedder asked for a cache, and where it asked for it
@@ -111,6 +130,7 @@ impl Provider {
         let waker = waker.unwrap_or(Arc::new(DummyNetWaker));
         Self {
             client,
+            stranger: std::sync::OnceLock::new(),
             waker,
             per_host_limits: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(feature = "cache")]
@@ -174,6 +194,18 @@ impl Provider {
         request: Request,
         per_host_limits: HostLimits,
     ) -> Result<(String, Bytes), ProviderError> {
+        let answer = Self::answer_http(client, request, per_host_limits, false).await?;
+        Ok((answer.url, answer.body))
+    }
+
+    /// wisp: the request itself. With `whatever` an answer with an error status is returned
+    /// like any other, body and all; without it, it is an error and its body is not read.
+    async fn answer_http(
+        client: Client,
+        request: Request,
+        per_host_limits: HostLimits,
+        whatever: bool,
+    ) -> Result<Answer, ProviderError> {
         // Acquire a per-host permit, held for the duration of the request, to
         // keep total in-flight requests per origin bounded.
         let host_key = request
@@ -208,8 +240,19 @@ impl Provider {
         let status = response.status();
         let final_url = response.url().to_string();
 
-        if status.is_success() {
-            return Ok((final_url, response.bytes().await?));
+        if status.is_success() || whatever {
+            let headers = response
+                .headers()
+                .iter()
+                .map(|(name, value)| (name.as_str().to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
+                .collect();
+            return Ok(Answer {
+                status: status.as_u16(),
+                status_text: status.canonical_reason().unwrap_or("").to_string(),
+                url: final_url,
+                headers,
+                body: response.bytes().await?,
+            });
         }
 
         #[cfg(feature = "tracing")]
@@ -249,6 +292,29 @@ impl Provider {
 
             callback(result);
         });
+    }
+
+    /// wisp: ask, and return what the server said whatever it said: for a script's `fetch()`,
+    /// where a 404 is an answer and the headers are part of it.
+    /// With `known` false the request carries no cookies and stores none.
+    pub async fn ask(&self, request: Request, known: bool) -> Result<Answer, ProviderError> {
+        let client = if known {
+            self.client.clone()
+        } else {
+            self.stranger
+                .get_or_init(|| {
+                    let client = reqwest::Client::builder().build().unwrap();
+                    #[cfg(feature = "cache")]
+                    let client = reqwest_middleware::ClientBuilder::new(client).build();
+                    client
+                })
+                .clone()
+        };
+        if !matches!(request.url.scheme(), "http" | "https") {
+            let (url, body) = Self::fetch_inner(client, request, self.per_host_limits.clone()).await?;
+            return Ok(Answer { status: 200, status_text: "OK".into(), url, headers: Vec::new(), body });
+        }
+        Self::answer_http(client, request, self.per_host_limits.clone(), true).await
     }
 
     pub async fn fetch_async(&self, request: Request) -> Result<(String, Bytes), ProviderError> {

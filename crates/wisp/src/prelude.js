@@ -387,4 +387,55 @@
       observe() {} disconnect() {} takeRecords() { return []; }
     },
   });
+
+  // ---- What follows was found by loading real sites (docs/perf/SITES-2026-12-11.md).
+
+  // `new Image()` is an `<img>` that is not in the page yet.
+  if (!("Image" in globalThis)) {
+    globalThis.Image = function Image(width, height) {
+      const image = document.createElement("img");
+      if (width !== undefined) image.setAttribute("width", String(width));
+      if (height !== undefined) image.setAttribute("height", String(height));
+      return image;
+    };
+  }
+
+  // Large and seldom wanted: kept as text, and compiled when a page first names one of them.
+  // A page that never does pays for a string.
+  const parts = globalThis.__wisp_parts || {};
+  delete globalThis.__wisp_parts;
+  const made = {};
+  const part = (name) => (made[name] ??= (0, eval)(parts[name]));
+  // Each stays an accessor for good. Turning it into a plain property once the part is made
+  // would be the natural thing, and the engine gets that wrong: code that has already read
+  // the accessor once goes on calling what is now the value as if it were the getter.
+  const onDemand = (name, globals, replace = false) => {
+    for (const global of globals) {
+      if (global in globalThis && !replace) continue;
+      let own = false;
+      let value;
+      Object.defineProperty(globalThis, global, {
+        configurable: true,
+        get() { return own ? value : part(name)[global]; },
+        set(next) { own = true; value = next; },
+      });
+    }
+  };
+  // The bindings' `EventTarget` names an interface and can make nothing: this one replaces it.
+  onDemand("events", ["EventTarget"], true);
+  onDemand("events", ["AbortController", "AbortSignal"]);
+  onDemand("xhr", ["XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"]);
+  onDemand("walker", ["TreeWalker", "NodeIterator"]);
+  if (!("NodeFilter" in globalThis)) {
+    globalThis.NodeFilter = {
+      FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
+      SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2, SHOW_TEXT: 0x4, SHOW_CDATA_SECTION: 0x8,
+      SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200,
+      SHOW_DOCUMENT_FRAGMENT: 0x400,
+    };
+  }
+  add(Document.prototype, {
+    createTreeWalker(root, whatToShow, filter) { return new (part("walker").TreeWalker)(root, whatToShow, filter); },
+    createNodeIterator(root, whatToShow, filter) { return new (part("walker").NodeIterator)(root, whatToShow, filter); },
+  });
 })();

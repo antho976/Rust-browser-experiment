@@ -72,7 +72,7 @@
         // wisp: fetches whose answer has not arrived, by the id `__blitz_fetch_begin` gave.
         const statusText = (status) => (status === 200 ? "OK" : status === 404 ? "Not Found" : "");
         const waiting = new Map();
-        __blitz_fetch_settler((id, status, resolvedUrl, text, error) => {
+        __blitz_fetch_settler((id, status, resolvedUrl, text, error, reason, headers) => {
             const pending = waiting.get(id);
             if (!pending) return;
             waiting.delete(id);
@@ -81,39 +81,102 @@
                 return;
             }
             try {
-                pending.resolve(new Response(pending.head ? "" : text, {
+                const pairs = [];
+                for (let at = 0; at + 1 < (headers?.length ?? 0); at += 2) pairs.push([headers[at], headers[at + 1]]);
+                // A status that carries no body cannot be given one.
+                const empty = pending.head || status === 204 || status === 205 || status === 304;
+                pending.resolve(new Response(empty ? null : text, {
                     status,
-                    statusText: statusText(status),
+                    statusText: reason ?? statusText(status),
                     url: resolvedUrl,
+                    headers: pairs,
                 }));
             } catch (e) {
                 pending.reject(e);
             }
         });
 
+        // wisp: what a request sends as its body, and the type it has when none is named.
+        const bodyOf = (body) => {
+            if (body === null || body === undefined) return [null, null];
+            if (typeof body === "string") return [body, "text/plain;charset=UTF-8"];
+            if (typeof URLSearchParams === "function" && body instanceof URLSearchParams) {
+                return [body.toString(), "application/x-www-form-urlencoded;charset=UTF-8"];
+            }
+            if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return [new TextDecoder().decode(body), null];
+            return [String(body), "text/plain;charset=UTF-8"];
+        };
+
+        // wisp: `Request`, and through it a method, headers, a body and a signal for `fetch()`.
+        class Request {
+            #body;
+            constructor(input, init = {}) {
+                const from = input instanceof Request ? input : null;
+                let url = from ? from.url : String(input);
+                try { url = new URL(url, document.baseURI).href; } catch (e) { /* the fetch itself says so */ }
+                const [body, type] = init.body === undefined && from ? [from.#body, null] : bodyOf(init.body);
+                const method = String(init.method ?? from?.method ?? "GET").toUpperCase();
+                if (body !== null && (method === "GET" || method === "HEAD")) {
+                    throw new TypeError("Request with GET/HEAD method cannot have body.");
+                }
+                const headers = new Headers(init.headers ?? from?.headers);
+                if (type !== null && !headers.has("content-type")) headers.set("content-type", type);
+                this.#body = body;
+                Object.defineProperties(this, {
+                    url: { value: url, enumerable: true },
+                    method: { value: method, enumerable: true },
+                    headers: { value: headers, enumerable: true },
+                    signal: { value: init.signal ?? from?.signal ?? null, enumerable: true },
+                    credentials: { value: String(init.credentials ?? from?.credentials ?? "same-origin"), enumerable: true },
+                    mode: { value: String(init.mode ?? from?.mode ?? "cors"), enumerable: true },
+                    cache: { value: String(init.cache ?? from?.cache ?? "default"), enumerable: true },
+                    redirect: { value: String(init.redirect ?? from?.redirect ?? "follow"), enumerable: true },
+                    referrer: { value: "about:client", enumerable: true },
+                });
+            }
+            clone() { return new Request(this); }
+            text() { return Promise.resolve(this.#body ?? ""); }
+            json() { return this.text().then((text) => JSON.parse(text)); }
+            static body(request) { return request.#body; }
+        }
+        const sent = Request.body;
+        delete Request.body;
+        globalThis.Request = Request;
+
         globalThis.fetch = function fetch(input, init) {
             return new Promise((resolve, reject) => {
-                let url;
+                let request;
                 try {
-                    url = input && typeof input === "object" && "url" in input ? String(input.url) : String(input);
+                    request = new Request(input, init);
                 } catch (e) {
                     reject(e);
                     return;
                 }
-                const method = String(init?.method ?? "GET").toUpperCase();
-                if (method !== "GET" && method !== "HEAD") {
-                    reject(new TypeError("fetch: only GET and HEAD requests are supported"));
+                const { method, signal } = request;
+                if (signal?.aborted) {
+                    reject(signal.reason);
                     return;
                 }
+                const head = method === "HEAD";
                 try {
+                    const headers = [];
+                    for (const [name, value] of request.headers) headers.push(name, value);
                     // wisp: ask without waiting when the embedder can answer later.
-                    const id = __blitz_fetch_begin(url);
+                    const id = __blitz_fetch_begin(request.url, method, headers, sent(request) ?? undefined);
                     if (id !== null) {
-                        waiting.set(id, { resolve, reject, head: method === "HEAD" });
+                        waiting.set(id, { resolve, reject, head });
+                        // The request itself runs on; the page just stops listening for it.
+                        signal?.addEventListener?.("abort", () => {
+                            if (waiting.delete(id)) reject(signal.reason);
+                        }, { once: true });
                         return;
                     }
-                    const [status, resolvedUrl, text] = __blitz_fetch_sync(url);
-                    resolve(new Response(method === "HEAD" ? "" : text, {
+                    if (method !== "GET" && !head) {
+                        reject(new TypeError("fetch: only GET and HEAD requests are supported"));
+                        return;
+                    }
+                    const [status, resolvedUrl, text] = __blitz_fetch_sync(request.url);
+                    resolve(new Response(head ? "" : text, {
                         status,
                         statusText: statusText(status),
                         url: resolvedUrl,

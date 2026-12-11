@@ -83,6 +83,12 @@ Forms, cookies, storage, history, custom elements, the observers, more CSS. This
 natural end; it is driven by a list of sites. Done when GitHub is usable and YouTube's page
 renders without playback.
 
+Started 2026-12-11; the list and where each site stands is in `docs/perf/SITES-2026-12-11.md`.
+Done so far: a current `User-Agent`, import maps and `import.meta.url`, `fetch()` with
+methods, headers and bodies under a same-origin rule (CORS, no cookies across origins),
+`XMLHttpRequest`, `AbortController`, `EventTarget`, `TreeWalker`. Next: attributes as
+properties, custom elements that come to life, `MutationObserver` that reports.
+
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
 be existing libraries (rav1d for AV1 is Rust; H.264 and VP9 are C or hardware). Done when

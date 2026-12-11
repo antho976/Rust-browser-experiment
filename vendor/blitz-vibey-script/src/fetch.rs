@@ -40,8 +40,15 @@ pub trait ScriptFetcher: 'static {
     /// answer is collected later through [`answers`](Self::answers), under the same `id`.
     /// Returning `false` (the default) means "not supported": `fetch()` then falls back to
     /// the blocking [`fetch`](Self::fetch).
-    fn begin(&self, _id: u64, _url: &Url) -> bool {
+    fn begin(&self, _id: u64, _request: &FetchRequest) -> bool {
         false
+    }
+
+    /// wisp: whether a script of `document` may read `url` through the blocking path of
+    /// `fetch()`, which hands it the text whatever the server thinks of that. The default
+    /// is yes: an embedder with a same-origin rule says no here.
+    fn may_read_at_once(&self, _document: Option<&Url>, _url: &Url) -> bool {
+        true
     }
 
     /// wisp: the answers that have arrived since the last call, for fetches
@@ -59,9 +66,25 @@ pub trait ScriptFetcher: 'static {
 #[derive(Debug, Clone)]
 pub struct FetchAnswer {
     pub status: u16,
+    /// The words after the status, such as `Not Found`.
+    pub status_text: String,
     /// The address after redirects.
     pub url: Url,
+    /// The response's headers, names in lower case.
+    pub headers: Vec<(String, String)>,
     pub text: String,
+}
+
+/// wisp: what a script's `fetch()` asks for.
+#[derive(Debug, Clone)]
+pub struct FetchRequest {
+    pub url: Url,
+    /// In upper case: `GET`, `POST`.
+    pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    /// The document that asks, for the embedder to decide what one origin may read of another.
+    pub document: Option<Url>,
 }
 
 /// Whether a document at `document_url` may load `url` (via `<script src>`,
