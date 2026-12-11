@@ -69,6 +69,7 @@ wisp [options] <url or file>
                         (with --loads <n>, go there <n> times and report the last;
                         with --screenshot, write the window as it then is, toolbar and all)
   --no-js               never run a page's scripts (also WISP_JS=0)
+  --settle <ms>         headless: run the page's timers this long (250 unless said)
   --eval <js>           after loading, print the value of this expression in the page
   --cache-dir <dir>     keep what servers send here (the window's default is ~/.cache/wisp/http;
                         a headless load keeps nothing unless this is given)
@@ -169,6 +170,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
             "--arrival" => arrival = true,
             "--fullscreen" => fullscreen = true,
             "--no-js" => script::disable(),
+            "--settle" => {
+                let ms = args.next().and_then(|v| v.parse().ok()).ok_or("--settle needs milliseconds")?;
+                page::settle_for(ms);
+            }
             "--full-page" => full_page = Some(8000),
             "--screenshot" => screenshot = Some(args.next().ok_or("--screenshot needs a path")?),
             "--size" => {

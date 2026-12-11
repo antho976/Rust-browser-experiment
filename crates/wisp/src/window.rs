@@ -2178,6 +2178,7 @@ mod tests {
         path: String,
         headers: Vec<(String, String)>,
         body: String,
+        bytes: Vec<u8>,
     }
 
     impl Asked {
@@ -2207,6 +2208,7 @@ mod tests {
                         path: words.next().unwrap_or_default(),
                         headers: Vec::new(),
                         body: String::new(),
+                        bytes: Vec::new(),
                     };
                     loop {
                         line.clear();
@@ -2220,6 +2222,7 @@ mod tests {
                     let mut body = vec![0; asked.header("content-length").parse().unwrap_or(0)];
                     let _ = reader.read_exact(&mut body);
                     asked.body = String::from_utf8_lossy(&body).into_owned();
+                    asked.bytes = body;
                     let (status, headers, body) = answer(&asked);
                     let mut head = format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n", body.len());
                     if !headers.iter().any(|(name, _)| *name == "content-type") {
@@ -2233,6 +2236,30 @@ mod tests {
             }
         });
         root
+    }
+
+    #[test]
+    fn bytes_a_script_sends_arrive_as_they_are() {
+        // What a page compresses before sending starts 1f 8b and is not text: it went out as
+        // text all the same, each such byte replaced, and the server could not read it.
+        let page = "<!doctype html><body><p id='view'>-</p><p id='buffer'>-</p><p id='xhr'>-</p><script>\
+            const say = (id) => (answer) => answer.text().then((text) => { document.getElementById(id).textContent = text; });\
+            const bytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xff, 0x80, 0x41]);\
+            fetch('/bytes', { method: 'POST', headers: { 'Content-Encoding': 'gzip' }, body: bytes.subarray(1, 6) }).then(say('view'));\
+            fetch('/bytes', { method: 'POST', body: bytes.buffer }).then(say('buffer'));\
+            const xhr = new XMLHttpRequest();\
+            xhr.open('POST', '/bytes');\
+            xhr.onload = () => { document.getElementById('xhr').textContent = xhr.responseText; };\
+            xhr.send(bytes);\
+        </script>";
+        let root = serve_with(move |asked| match asked.path.as_str() {
+            "/" => (200, vec![], page.to_string()),
+            _ => (200, vec![], format!("{:02x?} {}", asked.bytes, asked.header("content-type"))),
+        });
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "view", "[8b, 08, 00, ff, 80] ");
+        wait_for_text(&mut browser, "buffer", "[1f, 8b, 08, 00, ff, 80, 41] ");
+        wait_for_text(&mut browser, "xhr", "[1f, 8b, 08, 00, ff, 80, 41] ");
     }
 
     #[test]

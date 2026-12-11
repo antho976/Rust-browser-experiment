@@ -151,6 +151,14 @@ const RESOURCE_BUDGET: Duration = Duration::from_secs(20);
 /// A headless load runs the timers a page sets for up to this far ahead, then stops: enough for
 /// a page that builds itself in a `setTimeout`, not an invitation to run its clock forever.
 const TIMER_HORIZON: Duration = Duration::from_millis(250);
+/// `--settle`: that horizon as the command line gave it, in milliseconds, when it did. A page
+/// that takes seconds to build itself out of timers (YouTube's) is cut off part-built at the
+/// default, at a different point on each load.
+static SETTLE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn settle_for(ms: u64) {
+    SETTLE_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
 
 impl Loader {
     pub fn new(cache: Option<PathBuf>) -> Self {
@@ -236,12 +244,16 @@ impl Loader {
         // Resolve once so the document asks for what it needs, then sleep until something lands:
         // a load must not spin a core while it waits on the network.
         let t = Instant::now();
-        let deadline = t + RESOURCE_BUDGET;
+        let horizon = match SETTLE_MS.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => TIMER_HORIZON,
+            ms => Duration::from_millis(ms),
+        };
+        let deadline = t + RESOURCE_BUDGET.max(horizon);
         loop {
             document.poll();
             document.inner_mut().resolve_at_time_origin();
             times.passes += 1;
-            let timer = document.next_timer().filter(|_| t.elapsed() < TIMER_HORIZON);
+            let timer = document.next_timer().filter(|_| t.elapsed() < horizon);
             // What a script has asked the network for is part of the page: wait for it too.
             if self.net.provider.is_empty() && timer.is_none() && document.pending_fetches() == 0 {
                 break;

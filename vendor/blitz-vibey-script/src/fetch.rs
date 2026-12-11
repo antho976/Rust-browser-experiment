@@ -89,7 +89,8 @@ pub struct FetchRequest {
     /// In upper case: `GET`, `POST`.
     pub method: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<String>,
+    /// The bytes to send: a string's as UTF-8, a buffer's as they are.
+    pub body: Option<Vec<u8>>,
     /// The document that asks, for the embedder to decide what one origin may read of another.
     pub document: Option<Url>,
     /// The answer is a script the page added, to be run and never read by the page: the

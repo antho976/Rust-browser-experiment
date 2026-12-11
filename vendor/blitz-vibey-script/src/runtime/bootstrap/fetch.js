@@ -103,7 +103,9 @@
             if (typeof URLSearchParams === "function" && body instanceof URLSearchParams) {
                 return [body.toString(), "application/x-www-form-urlencoded;charset=UTF-8"];
             }
-            if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return [new TextDecoder().decode(body), null];
+            // Bytes stay bytes: a copy of them, as an `ArrayBuffer`.
+            if (body instanceof ArrayBuffer) return [body.slice(0), null];
+            if (ArrayBuffer.isView(body)) return [body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength), null];
             return [String(body), "text/plain;charset=UTF-8"];
         };
 
@@ -135,7 +137,8 @@
                 });
             }
             clone() { return new Request(this); }
-            text() { return Promise.resolve(this.#body ?? ""); }
+            text() { return Promise.resolve(typeof this.#body === "string" ? this.#body : new TextDecoder().decode(this.#body ?? new ArrayBuffer(0))); }
+            arrayBuffer() { return Promise.resolve(typeof this.#body === "string" ? new TextEncoder().encode(this.#body).buffer : (this.#body ?? new ArrayBuffer(0)).slice(0)); }
             json() { return this.text().then((text) => JSON.parse(text)); }
             static body(request) { return request.#body; }
         }

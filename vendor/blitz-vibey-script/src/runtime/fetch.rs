@@ -69,7 +69,7 @@ pub(super) fn fetch_sync(
 }
 
 /// wisp: `__blitz_fetch_begin(url, method, headers, body)`: start a fetch that answers later.
-/// `headers` is a flat array of names and values, `body` a string or nothing. Returns its
+/// `headers` is a flat array of names and values, `body` a string, an `ArrayBuffer` or nothing. Returns its
 /// id, or `null` when the document's fetcher only fetches synchronously (the bootstrap then
 /// uses `__blitz_fetch_sync`, for a plain GET). Throws a `TypeError` for a URL the document
 /// may not load.
@@ -125,7 +125,15 @@ pub(super) fn fetch_begin(
         }
     }
     let body = match args.get(3) {
-        Some(body) if !body.is_null_or_undefined() => Some(text(body, context)?),
+        // A buffer goes as the bytes it holds: a page that compresses what it sends (YouTube
+        // gzips its requests) was sent on as text, and the server could not read it.
+        Some(body) if !body.is_null_or_undefined() => {
+            let buffer = body.as_object().and_then(|object| boa_engine::object::builtins::JsArrayBuffer::from_object(object.clone()).ok());
+            Some(match buffer {
+                Some(buffer) => buffer.to_vec().unwrap_or_default(),
+                None => text(body, context)?.into_bytes(),
+            })
+        }
         _ => None,
     };
     let request = crate::fetch::FetchRequest { url, method, headers, body, document: base_url, script: false };

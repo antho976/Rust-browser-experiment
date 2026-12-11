@@ -88,9 +88,11 @@ Done so far: a current `User-Agent`, import maps and `import.meta.url`, `fetch()
 methods, headers and bodies under a same-origin rule (CORS, no cookies across origins),
 `XMLHttpRequest`, `AbortController`, `EventTarget`, `TreeWalker`, attributes as properties;
 then custom elements that come to life, a `MutationObserver` that reports, scripts a script
-adds, `Range`, and the DOM's prototypes as pages expect them. YouTube's home page builds its
-masthead; nothing below it yet. Next: the four names both pages still stop on, then a
-profile of YouTube's page, which takes 15 s and 476 MiB to get that far.
+adds, `Range`, the DOM's prototypes as pages expect them, each element with the properties
+of its own tag only, request bodies as bytes. **YouTube's home page renders**, with no script
+errors, at 20.6 s of CPU and 475 MiB; GitHub shows its header and file list and stops on four
+errors. Next: a profile of YouTube's page, then `crypto` and `Intl` for GitHub, then
+YouTube's watch and search pages.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -188,8 +190,12 @@ Things the readings showed and nobody has explained or acted on yet.
 - `--stats` reads memory without collecting the engine's garbage first, so a small change in
   script can move the reading by more than it holds. A reading after a forced collection
   would be the steadier number to compare builds by.
-- YouTube's home page costs 15 s of CPU and 476 MiB with only its masthead built
-  (`docs/perf/SITES-2026-12-11.md`). Not profiled.
+- YouTube's home page costs 20.6 s of CPU and 475 MiB (`docs/perf/SITES-2026-12-11.md`).
+  Not profiled.
+- What a server answers is handed to a script as text: `arrayBuffer()` and a binary
+  `XMLHttpRequest` get the text's bytes back, which is wrong for anything that is not text.
+- A headless load of YouTube's home page reports a document height of 0 once the page has
+  built itself. Not looked into.
 - Scripts a page adds run in the order added, so one slow script holds back the ones after
   it that did not need it. Running them as they arrive, except where the page asks for
   order (`async = false`), is untried.

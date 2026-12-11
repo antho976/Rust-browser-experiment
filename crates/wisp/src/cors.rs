@@ -149,10 +149,9 @@ pub async fn ask(provider: &Provider, request: FetchRequest) -> Result<FetchAnsw
         map.insert("origin", value);
     }
     let body = match body {
-        Some(text) => {
-            content_type.get_or_insert_with(|| "text/plain;charset=UTF-8".to_string());
-            Body::Bytes(Bytes::from(text))
-        }
+        // The type of a body of text was named by the script side when the page named none;
+        // bytes go without one, as a browser sends them.
+        Some(bytes) => Body::Bytes(Bytes::from(bytes)),
         None => Body::Empty,
     };
     let mut request = Request::get(url.clone());
