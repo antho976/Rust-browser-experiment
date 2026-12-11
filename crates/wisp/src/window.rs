@@ -2763,6 +2763,36 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// The stand-in said everything was on screen: YouTube's results page, told its "load
+    /// more" marker was, fetched 28 pages of results and held 1.6 GB.
+    #[test]
+    fn an_observer_reports_what_is_on_screen_and_again_when_that_changes() {
+        let page = "<!doctype html><body style='margin:0'><p id='out'>-</p><p id='sizes'>-</p><div id='top' style='height:20px'></div>\
+            <div id='spacer' style='height:9000px'></div><div id='more' style='height:10px'></div>\
+            <div id='gone' style='display:none'></div><div id='box' style='width:100px;height:10px'></div><script>\
+            const said = [], sizes = [];\
+            const trusted = 'IntersectionObserverEntry' in window && 'intersectionRatio' in IntersectionObserverEntry.prototype\
+              && 'isIntersecting' in IntersectionObserverEntry.prototype && 'contentRect' in ResizeObserverEntry.prototype;\
+            const watch = new IntersectionObserver((entries, observer) => {\
+              if (!trusted || !(entries[0] instanceof IntersectionObserverEntry)) said.push('not trusted');\
+              for (const entry of entries) said.push(entry.target.id + '=' + entry.isIntersecting + '/' + entry.intersectionRatio);\
+              document.getElementById('out').textContent = said.join(' ') + (observer === watch ? '' : ' wrong observer');\
+            }, { rootMargin: '10px 0px', threshold: [0, 1] });\
+            for (const id of ['top', 'more', 'gone']) watch.observe(document.getElementById(id));\
+            new ResizeObserver((entries) => {\
+              for (const entry of entries) sizes.push(entry.contentRect.width + 'x' + entry.contentBoxSize[0].blockSize);\
+              document.getElementById('sizes').textContent = sizes.join(' ');\
+            }).observe(document.getElementById('box'));\
+            setTimeout(() => { document.getElementById('spacer').remove(); document.getElementById('box').style.width = '50px'; }, 30);\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        // First what is so, each element once; then only what the change made different.
+        wait_for_text(&mut browser, "out", "top=true/1 more=false/0 gone=false/0 more=true/1");
+        wait_for_text(&mut browser, "sizes", "100x10 50x10");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     /// Blitz wrote an element with no children as `<p />`, which HTML reads back as a `<p>`
     /// left open.
     #[test]

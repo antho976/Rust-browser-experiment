@@ -100,7 +100,7 @@
   onDemand("xhr", ["XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"]);
   onDemand("walker", ["TreeWalker", "NodeIterator"]);
   onDemand("page", ["localStorage", "sessionStorage", "matchMedia"]);
-  onDemand("observers", ["IntersectionObserver", "ResizeObserver", "PerformanceObserver"]);
+  onDemand("observers", ["IntersectionObserver", "IntersectionObserverEntry", "ResizeObserver", "ResizeObserverEntry", "PerformanceObserver"]);
   onDemand("reactions", ["customElements", "CustomElementRegistry", "MutationObserver"]);
   // `HTMLElement` is what a custom element's class extends: making one is the registry's
   // work. Its prototype is the one every element has.
