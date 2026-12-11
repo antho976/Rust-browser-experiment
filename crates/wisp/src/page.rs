@@ -103,6 +103,43 @@ impl NetProvider for OnRuntime {
     }
 }
 
+/// A document's provider that also calls `landed` when each thing the document asked for has
+/// arrived or failed: for whoever is waiting on that document before it is shown.
+pub fn telling(inner: Arc<dyn NetProvider>, landed: Landed) -> Arc<dyn NetProvider> {
+    Arc::new(Telling { inner, landed })
+}
+
+pub type Landed = Arc<dyn Fn() + Send + Sync>;
+
+struct Telling {
+    inner: Arc<dyn NetProvider>,
+    landed: Landed,
+}
+
+impl NetProvider for Telling {
+    fn fetch(&self, doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let told = Told { inner: handler, landed: self.landed.clone() };
+        self.inner.fetch(doc_id, request, Box::new(told));
+    }
+}
+
+struct Told {
+    inner: Box<dyn NetHandler>,
+    landed: Landed,
+}
+
+impl NetHandler for Told {
+    fn bytes(self: Box<Self>, resolved_url: String, bytes: blitz_traits::net::Bytes) {
+        self.inner.bytes(resolved_url, bytes);
+        (self.landed)();
+    }
+
+    fn error(self: Box<Self>, url: String, error: String) {
+        self.inner.error(url, error);
+        (self.landed)();
+    }
+}
+
 pub struct Loader {
     net: Net,
     woken: Receiver<()>,

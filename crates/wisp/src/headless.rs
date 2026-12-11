@@ -166,7 +166,7 @@ pub fn renderer(width: u32, height: u32) -> VelloCpuImageRenderer {
 }
 
 /// Paint a document's first `width` x `height` device pixels over white, as RGBA.
-fn paint(document: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Vec<u8> {
+pub fn paint(document: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Vec<u8> {
     let mut buffer = Vec::new();
     renderer(width, height).render_to_vec(
         |scene| {
@@ -191,7 +191,7 @@ pub fn shot(document: &mut BaseDocument, path: &str, width: u32, height: u32, sc
     write_png(Path::new(path), &buffer, width, height)
 }
 
-fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
+pub fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
     let file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);

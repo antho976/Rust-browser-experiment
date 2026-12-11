@@ -1,0 +1,76 @@
+{
+ "meta": {
+  "when": "2026-12-11 00:05:03",
+  "viewport": [
+   1280,
+   800
+  ],
+  "runs": 3,
+  "settle_s": 8,
+  "watch_s": 20,
+  "scroll": true,
+  "label": ""
+ },
+ "runs": [
+  {
+   "ok": true,
+   "cpu_ms_per_s": 110.0883433964965,
+   "wakeups_per_s": 157.64318868718996,
+   "pss_kib": 47118,
+   "anon_kib": 24784,
+   "procs": 1,
+   "threads": 3,
+   "wheel_events_per_s": 60.04514820981793,
+   "frames": 1206,
+   "frames_per_s": 59.99089690370367,
+   "frame_p50_ms": 16.691,
+   "frame_p95_ms": 16.846,
+   "frame_p99_ms": 17.108,
+   "frame_max_ms": 18.511,
+   "over_25ms": 0,
+   "browser": "wisp",
+   "page": "article",
+   "run": 0
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 109.5572950806841,
+   "wakeups_per_s": 178.99263994788745,
+   "pss_kib": 46959,
+   "anon_kib": 24800,
+   "procs": 1,
+   "threads": 3,
+   "wheel_events_per_s": 60.0452676005812,
+   "frames": 1207,
+   "frames_per_s": 60.03333018659871,
+   "frame_p50_ms": 16.684,
+   "frame_p95_ms": 16.817,
+   "frame_p99_ms": 16.883,
+   "frame_max_ms": 18.707,
+   "over_25ms": 0,
+   "browser": "wisp",
+   "page": "article",
+   "run": 1
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 97.04943787935825,
+   "wakeups_per_s": 172.29269971694418,
+   "pss_kib": 47018,
+   "anon_kib": 24776,
+   "procs": 1,
+   "threads": 3,
+   "wheel_events_per_s": 60.04519600088262,
+   "frames": 1204,
+   "frames_per_s": 59.994961220532716,
+   "frame_p50_ms": 16.678,
+   "frame_p95_ms": 16.78,
+   "frame_p99_ms": 16.887,
+   "frame_max_ms": 18.395,
+   "over_25ms": 0,
+   "browser": "wisp",
+   "page": "article",
+   "run": 2
+  }
+ ]
+}

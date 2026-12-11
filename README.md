@@ -14,32 +14,40 @@ On a Ryzen 7 9800X3D, 1280x800, 2026-12-10. CPU and memory are for the whole pro
 Method, raw runs and caveats are in `docs/perf/`.
 
 Cold launch to the first viewport written as a PNG, median of 9
-(`raw/2026-12-10-cold-three-browsers-evening.json`; memory is peak PSS):
+(`raw/2026-12-11-cold-three-browsers.json`; memory is peak PSS):
 
 | page | | wall ms | CPU ms | peak memory MiB |
 |---|---|---|---|---|
-| tiny page | Wisp | 28 | 25 | 25 |
-| | Firefox 161 | 364 | 441 | 211 |
-| | Chromium 158 | 242 | 317 | 178 |
-| long article | Wisp | 58 | 57 | 38 |
-| | Firefox 161 | 390 | 484 | 217 |
-| | Chromium 158 | 309 | 350 | 179 |
-| 2,000-row table | Wisp | 145 | 144 | 113 |
-| | Firefox 161 | 418 | 552 | 243 |
-| | Chromium 158 | 416 | 524 | 275 |
-| page built by its script | Wisp | 151 | 69 | 51 |
-| | Firefox 161 | 373 | 468 | 217 |
-| | Chromium 158 | 255 | 360 | 189 |
+| tiny page | Wisp | 28 | 24 | 24 |
+| | Firefox 161 | 346 | 424 | 211 |
+| | Chromium 158 | 224 | 306 | 216 |
+| long article | Wisp | 58 | 55 | 34 |
+| | Firefox 161 | 367 | 460 | 220 |
+| | Chromium 158 | 276 | 335 | 216 |
+| 2,000-row table | Wisp | 141 | 138 | 101 |
+| | Firefox 161 | 414 | 570 | 276 |
+| | Chromium 158 | 409 | 501 | 285 |
+| 600 cards with shadows | Wisp | 79 | 74 | 52 |
+| | Firefox 161 | 381 | 517 | 261 |
+| | Chromium 158 | 330 | 389 | 216 |
+| page built by its script | Wisp | 150 | 68 | 47 |
+| | Firefox 161 | 355 | 439 | 216 |
+| | Chromium 158 | 244 | 340 | 217 |
 
-A window open on the article and nobody touching it, median of 3 (`CACHE-2026-12-10.md` for
+A window open on the article and nobody touching it, median of 3 (`ARRIVAL-2026-12-10.md` for
 Wisp, `REST-2026-12-10.md` for Chromium, which was not run again):
 
 | | CPU ms per s | wakeups per s | memory MiB | processes |
 |---|---|---|---|---|
-| Wisp | 0.00 | 0 | 48 | 1 |
+| Wisp | 0.00 | 0 | 46 | 1 |
 | Chromium 158 | 0.59 | 89 | 248 | 14 |
 
 Firefox gave no stable at-rest reading and is left out of that table.
+
+A page arriving in a window that is already open, the longest the window's thread is held
+(`bench/arrival.py`, `ARRIVAL-2026-12-10.md`): 2 to 6 ms for the four pages without scripts
+(the table was 92 ms before pages were laid out on a thread of their own), 15 ms for the page
+built by its script. The other two browsers have not been measured this way.
 
 **Where Wisp loses: scrolling.** The wheel turning 60 times a second, CPU ms per second, median
 of 3 (`PACING-2026-12-10.md` for Wisp; the others from `SCROLL-2026-12-10.md`, not run again):
@@ -72,6 +80,7 @@ bench/rest.py                    # the three with a window open, at rest; --scro
 bench/ratchet.py                 # fail if Wisp costs more than bench/ceilings.json
 bench/ab.py --a old/wisp         # two builds or two settings, run turn about on the corpus
 bench/revisit.py                 # a second visit, with and without the disk cache
+bench/arrival.py                 # how long a page arriving holds the window's thread
 bench/engines/run.py             # Boa, QuickJS and V8 on the same scripts
 ```
 
@@ -89,7 +98,10 @@ keeps its page and stops its timers.
 
 The window keeps what servers send in `~/.cache/wisp/http` (`--cache-dir`, `--no-cache`); a
 headless load keeps nothing unless told to. Wisp asks the kernel for small memory pages
-whatever the system's setting (`WISP_HUGE_PAGES=1` to leave it alone; `docs/perf/MEMORY-2026-12-10.md`).
+whatever the system's setting (`WISP_HUGE_PAGES=1` to leave it alone; `docs/perf/MEMORY-2026-12-10.md`),
+and gives freed memory back to it at once (`docs/perf/ARRIVAL-2026-12-10.md`). A page is read,
+and laid out if it runs no scripts, on a thread of its own, so the window stays live while
+it arrives (`WISP_LOAD_THREAD=0` to compare).
 
 Both harnesses need Linux with systemd (each launch runs in its own cgroup) and never show a
 window: `rest.py` opens them inside a private `kwin_wayland --virtual`. To find where time goes: `cargo build --profile quick --features profile`, then

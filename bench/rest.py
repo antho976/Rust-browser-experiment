@@ -146,6 +146,8 @@ def frame_stats(path, since_line):
 def run_once(name, cmd, extra_env, sock, settle, watch, scroll=False, frames=None):
     unit = f"wisp-rest-{os.getpid()}-{int(time.time() * 1000) % 100000}"
     env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_RUNTIME_DIR") if k in os.environ}
+    # Wisp's own switches pass through, so that one setting can be measured against another.
+    env.update({k: v for k, v in os.environ.items() if k.startswith("WISP_")})
     # Only the private compositor is reachable: no DISPLAY, and WAYLAND_DISPLAY is ours.
     env.update(WAYLAND_DISPLAY=sock, **extra_env)
     start = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}",

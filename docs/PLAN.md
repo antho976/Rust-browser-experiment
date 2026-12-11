@@ -105,17 +105,21 @@ Cold launch to first viewport painted, from `bench/measure.py`:
 
 | page | wall | CPU | peak memory (PSS) | today |
 |---|---|---|---|---|
-| hello | 40 ms | 35 ms | 35 MiB | 28 ms, 25 ms, 25 MiB |
-| article | 80 ms | 75 ms | 60 MiB | 58, 57, 38 |
-| table | 160 ms | 160 ms | 100 MiB | 145, 144, 113: memory over |
-| cards | 100 ms | 100 ms | 75 MiB | 79, 78, 55 |
+| hello | 40 ms | 35 ms | 35 MiB | 28 ms, 24 ms, 24 MiB |
+| article | 80 ms | 75 ms | 60 MiB | 58, 55, 34 |
+| table | 160 ms | 160 ms | 100 MiB | 141, 138, 100.5: memory at the line |
+| cards | 100 ms | 100 ms | 75 MiB | 79, 74, 52 |
 
 A window at rest: 0 wakeups per second, under 1 CPU ms per minute, and no more than 10 MiB
-above the page's headless peak (article: 48 MiB against 38, at the edge).
+above the page's headless peak (article: 45.6 MiB against 34.4, over by one).
+
+A page arriving in a window that is open, from `bench/arrival.py`: no single turn of the
+window's thread over 16 ms (pages without scripts: 2 to 6 ms; the script-built page: 14.9,
+and a larger one would be over).
 
 Scrolling at 60 wheel events a second: no frame over 25 ms (one in 3,616 on the cards page
-came at 25.1), and no more CPU than the lighter of Firefox and Chromium (article 108 ms/s
-against 78, cards 192 against 104: not held).
+came at 25.1; such a frame comes and goes between runs), and no more CPU than the lighter of
+Firefox and Chromium (article 109 ms/s against 78, cards 193 against 104: not held).
 
 ## Rewrite candidates
 
@@ -143,19 +147,25 @@ Not candidates: the CSS engine (Stylo is Firefox's) and a JavaScript engine of o
 
 Things the readings showed and nobody has explained or acted on yet.
 
-- The table page holds 97 MiB of private memory for 12,000 cells, about 8 KiB a cell. No heap
+- The table page holds 85 MiB of private memory for 12,000 cells, about 7 KiB a cell. No heap
   profile has been taken.
-- The floor: 9.7 MiB private for a page with three boxes. Candidates: the system font list,
+- The floor: 8.6 MiB private for a page with three boxes. Candidates: the system font list,
   ICU data, the user-agent stylesheets, the network runtime.
 - The first document of a process costs about 13 ms before any HTML is parsed: fontconfig
   loading its configuration and listing the system's fonts. Later documents share the result
   (`docs/perf/FONTS-2026-12-10.md`); the first still pays, and the window pays it for its
   toolbar.
-- A page is parsed, styled and laid out on the window's thread when its bytes arrive, during
-  which the window cannot react: about 100 ms for the table. Parsing is the small part (1 to
-  10 ms on the corpus); style and layout are the rest. A document cannot be handed from one
-  thread to another as the engine stands, for two reasons the compiler names: the HTML parser
-  hook and Stylo's font-metrics hook are trait objects without `Send`.
+- A page with scripts still holds the window's thread while it arrives: the engine is made
+  and the scripts run there, 15.7 ms at the longest and 56 ms in all for the corpus's
+  script-built page (`bench/arrival.py`, `docs/perf/ARRIVAL-2026-12-10.md`). Pages without
+  scripts are laid out on the page thread and hold it 2 to 7 ms, which is their first paint.
+  A script engine cannot change threads; a page's scripts running on a thread of the page's own
+  is the larger change this points at.
+- The page thread costs up to 3 MiB after many arrivals in one tab: a page is made by one
+  thread and freed by another, and the allocator keeps memory per thread. Freeing a page on
+  the thread that made it is untried (a page with scripts cannot be).
+- On arrival a page is painted in full on the window's thread: 6.5 ms for the table. See
+  "Scroll painting" above.
 - Small memory pages cost the table 12 ms of page faults on a cold load
   (`docs/perf/MEMORY-2026-12-10.md`). Having the allocator ask the kernel to populate what it
   is about to hand out is untried.

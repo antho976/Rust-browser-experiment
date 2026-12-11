@@ -8,7 +8,7 @@ description = "A browser built to use as little CPU and memory as it can"
 [features]
 default = ["mimalloc"]
 # The allocator is a measured choice: see docs/perf.
-mimalloc = ["dep:mimalloc"]
+mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 # Print Blitz's own breakdown of every style-and-layout pass (diagnosis only).
 phase-times = ["blitz-dom/log-phase-times"]
 # A sampling profiler inside the process, for machines where `perf` is not allowed:
@@ -37,3 +37,5 @@ encoding_rs = "0.8"
 libc = "0.2"
 pprof = { version = "0.15", features = ["flamegraph"], optional = true }
 mimalloc = { version = "0.1.48", optional = true, default-features = false }
+# The same allocator's own interface, for its purge setting and `mi_collect`.
+libmimalloc-sys = { version = "0.1.49", optional = true, default-features = false, features = ["extended"] }

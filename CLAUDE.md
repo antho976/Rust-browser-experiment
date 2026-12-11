@@ -24,6 +24,13 @@ For a before and an after, `bench/ab.py` runs two builds, or one build with two 
 by `anon_kib` (private memory), never by peak resident set: that one moves with where the
 binary's file sits (`docs/perf/MEMORY-2026-12-10.md`).
 
+`bench/arrival.py` is the same for the window's own code: how long a page arriving holds the
+window's thread (`wisp --headless --arrival`), which is the number for anything that touches
+how a page gets from the network to the screen. A page is made on the page thread and shown
+on the window's: what a page needs from the window (its shell, its size) is given in
+`Markup::join` on arrival, never taken when the page is asked for, because the first page of
+a window is asked for before the window exists.
+
 `cargo test` drives the browser document (toolbar, tabs, navigation, scrolling, scripts, the
 corpus's script-built page) with no window: put new window behaviour there first. A gap in the
 script bindings that is short to fill in JavaScript goes in `crates/wisp/src/prelude.js`.

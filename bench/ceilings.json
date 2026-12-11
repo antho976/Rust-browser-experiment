@@ -3,27 +3,27 @@
  "pages": {
   "hello": {
    "cpu_ms": 19.04,
-   "anon_mib": 9.95,
+   "anon_mib": 8.85,
    "scroll_frame_ms": 0.19
   },
   "article": {
    "cpu_ms": 36.96,
-   "anon_mib": 22.35,
+   "anon_mib": 19.37,
    "scroll_frame_ms": 1.15
   },
   "table": {
    "cpu_ms": 127.68,
-   "anon_mib": 100.22,
+   "anon_mib": 87.71,
    "scroll_frame_ms": 3.0
   },
   "cards": {
    "cpu_ms": 61.6,
-   "anon_mib": 40.12,
-   "scroll_frame_ms": 3.07
+   "anon_mib": 36.89,
+   "scroll_frame_ms": 3.06
   },
   "app": {
    "cpu_ms": 60.48,
-   "anon_mib": 29.92,
+   "anon_mib": 26.82,
    "scroll_frame_ms": 0.84
   }
  }

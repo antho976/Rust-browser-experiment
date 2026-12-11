@@ -15,6 +15,7 @@ use blitz_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_net::Provider;
 use blitz_traits::net::Request;
+use blitz_traits::shell::{ShellProvider, Viewport};
 use blitz_net::ProviderError;
 use blitz_vibey_script::{DefaultScriptFetcher, FetchAnswer, FetchError, ScriptDocument, ScriptFetcher};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -126,19 +127,86 @@ pub struct Scripted {
     pub wanted: Vec<Url>,
 }
 
-pub fn parse(markup: &str, mut config: DocumentConfig) -> Parsed {
+pub fn parse(markup: &str, config: DocumentConfig) -> Parsed {
+    read(markup, config).finish()
+}
+
+/// A page's markup read into a document, and nothing yet that has to happen on the thread that
+/// will show it: `read` and `lay_out` may run anywhere, `finish` where the page will live.
+pub struct Markup {
+    /// Boxed: a document is 9 KiB of fields, and this is passed from thread to thread.
+    document: Box<HtmlDocument>,
+    scripted: bool,
+}
+
+// SAFETY: the compiler's whole objection to moving an `HtmlDocument` to another thread is two
+// trait objects declared without `Send`: the HTML parser hook, which here is always
+// `HtmlProvider` (a struct with no fields, set in `read`), and Stylo's font-metrics hook, which
+// Blitz fills with a struct holding only an `Arc<Mutex<FontContext>>`. Both are `Send` as the
+// types they are. A `Markup` is built on one thread, sent once and never touched by its maker
+// again; no script engine exists yet (that is `finish`), and what style and layout leave in
+// thread-local storage is scratch for the pass that made it, with the per-thread font contexts
+// kept inside the document itself.
+unsafe impl Send for Markup {}
+
+pub fn read(markup: &str, mut config: DocumentConfig) -> Markup {
     // Lets a script's `innerHTML = ...` reach the HTML parser.
     config.html_parser_provider = Some(Arc::new(HtmlProvider));
     let document = HtmlDocument::from_markup(markup, config);
-    if !enabled() || !can_run_script(&document.inner()) {
-        return Parsed::Ready(PageDoc::Static(Box::new(document)));
+    let scripted = enabled() && can_run_script(&document.inner());
+    Markup { document: Box::new(document), scripted }
+}
+
+impl Markup {
+    /// Take in what has landed and, if this page runs no scripts, its stylesheets are all in
+    /// and `area` (the size of the place pages are shown in) is known, style it and lay it
+    /// out: the expensive part of showing a page, done before the window's thread ever sees
+    /// it. False while it is still waiting for any of those. A page with scripts is left
+    /// alone: they run first, and they run where the page lives.
+    pub fn lay_out(&mut self, area: Option<&Viewport>) -> bool {
+        if self.scripted {
+            return true;
+        }
+        let mut document = self.document.inner_mut();
+        document.handle_messages();
+        let Some(area) = area else { return false };
+        if document.has_pending_critical_resources() {
+            return false;
+        }
+        if document.viewport() != area {
+            document.set_viewport(area.clone());
+        }
+        document.resolve_at_time_origin();
+        true
     }
-    // The timer thread wakes the window when a timer is due, and exists only once one is set.
-    let document = ScriptDocument::from_base_document(document.into());
-    let mut wanted = document.external_script_urls();
-    wanted.sort();
-    wanted.dedup();
-    Parsed::Scripted(Box::new(Scripted { document, wanted }))
+
+    /// Join the page to the window it is about to be shown in: the window's shell, which is
+    /// how a page asks to be repainted, and the size of the place it will be shown in. Neither
+    /// could be given to it when it was asked for: the first page of a window is asked for
+    /// before there is a window, and a window can be resized while a page is on its way. When
+    /// the size it was read for is still right, as it nearly always is, this costs nothing;
+    /// when it is not, the next frame lays the page out again.
+    pub fn join(&mut self, shell: Arc<dyn ShellProvider>, viewport: Viewport) {
+        let mut document = self.document.inner_mut();
+        document.set_shell_provider(shell);
+        if *document.viewport() != viewport {
+            document.set_viewport(viewport);
+        }
+    }
+
+    /// The page, or the page and its engine. On the thread the page will live on: a script
+    /// engine cannot change threads.
+    pub fn finish(self) -> Parsed {
+        if !self.scripted {
+            return Parsed::Ready(PageDoc::Static(self.document));
+        }
+        // The timer thread wakes the window when a timer is due, and exists only once one is set.
+        let document = ScriptDocument::from_base_document((*self.document).into());
+        let mut wanted = document.external_script_urls();
+        wanted.sort();
+        wanted.dedup();
+        Parsed::Scripted(Box::new(Scripted { document, wanted }))
+    }
 }
 
 impl Scripted {

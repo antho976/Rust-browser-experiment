@@ -63,6 +63,10 @@ wisp [options] <url or file>
   --scroll-frames <n>   after loading, paint <n> frames scrolling 15 px each and time them
   --loads <n>           load the page <n> times, keeping each as a tab would, and report the
                         last: what one more page costs a browser that is already running
+  --arrival             drive the window's own code with no window: open a blank tab, go to
+                        the page, and print how long its arrival held the window's thread
+                        (with --loads <n>, go there <n> times and report the last;
+                        with --screenshot, write the window as it then is, toolbar and all)
   --no-js               never run a page's scripts (also WISP_JS=0)
   --eval <js>           after loading, print the value of this expression in the page
   --cache-dir <dir>     keep what servers send here (the window's default is ~/.cache/wisp/http;
@@ -70,7 +74,46 @@ wisp [options] <url or file>
   --no-cache            keep nothing on disk (also WISP_CACHE=0)
 ";
 
+/// Two of the allocator's options, by their place in mimalloc 3's list: the sys crate names
+/// only the options mimalloc 2 had. A test below reads their defaults through these, to notice
+/// if the list ever moves.
+#[cfg(feature = "mimalloc")]
+const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+#[cfg(feature = "mimalloc")]
+const PAGE_RECLAIM_ON_FREE: libmimalloc_sys::mi_option_t = 35;
+
+/// Two settings for a program that holds memory for hours and is mostly asleep
+/// (`docs/perf/ARRIVAL-2026-12-10.md`):
+///
+/// - Freed memory goes back to the kernel at once. The default keeps it a second, and only
+///   looks again when the thread that freed it next allocates: a browser gone quiet never
+///   does, and sat on everything the last page left. `WISP_PURGE_DELAY=<ms>` to compare.
+/// - A thread that frees into another thread's memory may take that memory over. A page is
+///   made on the page thread and freed by the window's. `WISP_PAGE_RECLAIM=0` to compare.
+fn prompt_memory() {
+    #[cfg(feature = "mimalloc")]
+    {
+        let asked = |name: &str, or: i64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+        // SAFETY: an option's value is one integer; this runs before any other thread exists.
+        unsafe {
+            libmimalloc_sys::mi_option_set(PURGE_DELAY, asked("WISP_PURGE_DELAY", 0) as _);
+            libmimalloc_sys::mi_option_set(PAGE_RECLAIM_ON_FREE, asked("WISP_PAGE_RECLAIM", 1) as _);
+        }
+    }
+}
+
+/// Have this thread's share of the heap take in what other threads freed into it, and give
+/// back what that leaves empty.
+pub fn tidy_memory() {
+    #[cfg(feature = "mimalloc")]
+    // SAFETY: no arguments to get wrong; it works on the calling thread's own heap.
+    unsafe {
+        libmimalloc_sys::mi_collect(true)
+    };
+}
+
 fn main() -> ExitCode {
+    prompt_memory();
     match parse(std::env::args().skip(1)) {
         Ok(opts) => match run(opts) {
             Ok(()) => ExitCode::SUCCESS,
@@ -91,12 +134,14 @@ fn run(mode: Mode) -> Result<(), String> {
     let _profile = profile::Session::from_env();
     match mode {
         Mode::Headless(opts) => headless::run(opts),
+        Mode::Arrival { url, width, height, scale, loads, screenshot } => window::arrival(url, width, height, scale, loads, screenshot),
         Mode::Window { url, width, height, fullscreen, cache } => window::run(url, width, height, fullscreen, cache),
     }
 }
 
 enum Mode {
     Headless(headless::Options),
+    Arrival { url: Url, width: u32, height: u32, scale: f32, loads: u32, screenshot: Option<String> },
     Window { url: Url, width: u32, height: u32, fullscreen: bool, cache: Option<std::path::PathBuf> },
 }
 
@@ -107,6 +152,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
     let mut fullscreen = false;
     let mut scroll_frames = 0;
     let mut loads = 1;
+    let mut arrival = false;
     let mut eval = None;
     let mut cache_dir: Option<std::path::PathBuf> = None;
     let mut no_cache = std::env::var_os("WISP_CACHE").is_some_and(|v| v == "0");
@@ -119,6 +165,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
         match arg.as_str() {
             "--headless" => headless = true,
             "--stats" => print_stats = true,
+            "--arrival" => arrival = true,
             "--fullscreen" => fullscreen = true,
             "--no-js" => script::disable(),
             "--full-page" => full_page = Some(8000),
@@ -151,11 +198,32 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
 
     let target = target.ok_or("no url given")?;
     if !headless {
-        if full_page.is_some() || screenshot.is_some() || print_stats || scroll_frames > 0 || eval.is_some() || loads > 1 {
-            return Err("--screenshot, --full-page, --stats, --scroll-frames, --loads and --eval need --headless".into());
+        if full_page.is_some() || screenshot.is_some() || print_stats || scroll_frames > 0 || eval.is_some() || loads > 1 || arrival {
+            return Err("--screenshot, --full-page, --stats, --scroll-frames, --loads, --arrival and --eval need --headless".into());
         }
         let cache = if no_cache { None } else { cache_dir.or_else(page::default_cache_dir) };
         return Ok(Mode::Window { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, fullscreen, cache });
     }
+    if arrival {
+        let url = address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?;
+        return Ok(Mode::Arrival { url, width, height, scale, loads, screenshot });
+    }
     Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats, scroll_frames, loads, eval, cache: cache_dir.filter(|_| !no_cache) }))
+}
+
+#[cfg(all(test, feature = "mimalloc"))]
+mod tests {
+    /// `PURGE_DELAY` and `PAGE_RECLAIM_ON_FREE` are numbers, not names. If another mimalloc
+    /// moves its list, these stop reading the defaults that the options they mean have.
+    #[test]
+    fn the_allocator_options_are_the_ones_meant() {
+        if std::env::vars().any(|(name, _)| name.starts_with("MIMALLOC_")) {
+            return;
+        }
+        // SAFETY: reading an option's value.
+        let (purge, reclaim) = unsafe {
+            (libmimalloc_sys::mi_option_get(super::PURGE_DELAY), libmimalloc_sys::mi_option_get(super::PAGE_RECLAIM_ON_FREE))
+        };
+        assert_eq!((purge, reclaim), (1000, 0));
+    }
 }

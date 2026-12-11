@@ -7,7 +7,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Waker};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyrender_vello_cpu::VelloCpuWindowRenderer;
 use blitz_dom::node::Attribute;
@@ -111,6 +111,247 @@ impl ApplicationHandler for Paced {
     }
 }
 
+/// Whether a page is read, and laid out if it runs no scripts, away from the window's thread.
+/// `WISP_LOAD_THREAD=0` does it all on the window's thread, as before, to measure against.
+fn load_thread() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("WISP_LOAD_THREAD").is_none_or(|v| v != "0"))
+}
+
+/// As much stack as the window's own thread has: style and layout recurse as deep as the page
+/// nests. Address space only; what is resident is what the deepest page so far touched.
+const PAGE_STACK: usize = 8 << 20;
+
+/// How long a page with no scripts waits for its stylesheets before it is handed over without
+/// them. They are restyled into it when they land, as before.
+const STYLE_WAIT: Duration = Duration::from_secs(3);
+
+const BROKE: &str = "Something in this page broke the engine while it was being read.";
+
+/// What a page's document is made from, apart from its bytes.
+struct Makings {
+    net: Arc<dyn blitz_traits::net::NetProvider>,
+    links: Arc<Links>,
+}
+
+/// The address a fetch ended at and the markup to show for it: the page's, or one that says
+/// why there is none.
+fn landed(asked: Url, result: Result<(String, Bytes), String>) -> (Url, String) {
+    match result {
+        Ok((final_url, body)) => {
+            let mut url = Url::parse(&final_url).unwrap_or_else(|_| asked.clone());
+            // Where to scroll to is the browser's business: a server never sees it, and a
+            // redirect keeps it unless it names its own.
+            if url.fragment().is_none() {
+                url.set_fragment(asked.fragment());
+            }
+            (url, crate::text::decode(&body).into_owned())
+        }
+        Err(error) => {
+            let markup = error_page(asked.as_str(), &error);
+            (asked, markup)
+        }
+    }
+}
+
+/// The size of the place pages are shown in, once the window has had a frame to say.
+type Area = Arc<Mutex<Option<Viewport>>>;
+
+/// What the page thread is asked to do.
+enum Work {
+    /// A fetch has ended: read what came. `again` is this queue, for the page's resources to
+    /// say they have landed on.
+    Read(Box<Reading>),
+    /// Something a page here is waiting for has landed, or the window has a size.
+    Landed,
+    /// The window has let go of a page.
+    Tidy,
+}
+
+struct Reading {
+    ticket: Ticket,
+    asked: Url,
+    result: Result<(String, Bytes), String>,
+    makings: Makings,
+    again: Sender<Work>,
+}
+
+/// Which load a page answers.
+struct Ticket {
+    tab: u64,
+    generation: u64,
+    kind: Kind,
+}
+
+/// Everything about showing a page that does not need the window's thread: decoding, reading
+/// the markup and, for a page that runs no scripts, laying it out once its stylesheets are in.
+/// Before this, a page arriving held the window still for as long as all of that took
+/// (`docs/perf/ARRIVAL-2026-12-10.md`).
+///
+/// One thread for the life of the browser, started by the first page asked for and asleep
+/// between pages. Not a thread per page: the allocator keeps memory per thread, and pages made
+/// on threads that are gone left more of it behind with every page (the same file has the
+/// numbers). Not the network runtime's blocking pool: the disk cache reads through its four
+/// threads, and a page here may be waiting for a stylesheet from the disk cache.
+fn page_thread(work: Receiver<Work>, back: Sender<Msg>, wake: Wake, area: Area) {
+    let mut waiting: Vec<(Instant, Ticket, Url, script::Markup)> = Vec::new();
+    let send = |msg| {
+        let _ = back.send(msg);
+        wake.wake();
+    };
+    let broke = |ticket: Ticket, asked: Url| {
+        let Ticket { tab, generation, kind } = ticket;
+        Msg::Fetched { tab, generation, kind, asked, result: Err(BROKE.into()) }
+    };
+    loop {
+        // Asleep until there is work, or until the page that has waited longest has waited
+        // long enough. When the browser and its pages are gone, so is the queue.
+        let got = match waiting.iter().map(|page| page.0).min() {
+            None => match work.recv() {
+                Ok(work) => Some(work),
+                Err(_) => return,
+            },
+            Some(deadline) => match work.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(work) => Some(work),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            },
+        };
+        match got {
+            Some(Work::Read(reading)) => {
+                let Reading { ticket, asked, result, makings, again } = *reading;
+                // A panic unwinds only in the `contained` profile; there the tab says so.
+                match catch_unwind(AssertUnwindSafe(|| read(asked.clone(), result, makings, again))) {
+                    Ok((url, markup)) => waiting.push((Instant::now() + STYLE_WAIT, ticket, url, markup)),
+                    Err(_) => send(broke(ticket, asked)),
+                }
+            }
+            Some(Work::Tidy) => crate::tidy_memory(),
+            Some(Work::Landed) | None => {}
+        }
+        let mut at = 0;
+        while at < waiting.len() {
+            let late = Instant::now() >= waiting[at].0;
+            let size = area.lock().unwrap().clone();
+            match catch_unwind(AssertUnwindSafe(|| waiting[at].3.lay_out(size.as_ref()))) {
+                Ok(false) if !late => at += 1,
+                Ok(_) => {
+                    let (_, Ticket { tab, generation, kind }, url, markup) = waiting.swap_remove(at);
+                    send(Msg::Prepared { tab, generation, kind, url, markup });
+                }
+                Err(_) => {
+                    let (_, ticket, url, markup) = waiting.swap_remove(at);
+                    // Half laid out, and not safe to take apart.
+                    std::mem::forget(markup);
+                    send(broke(ticket, url));
+                }
+            }
+        }
+    }
+}
+
+fn read(asked: Url, result: Result<(String, Bytes), String>, makings: Makings, again: Sender<Work>) -> (Url, script::Markup) {
+    let (url, text) = landed(asked, result);
+    let landed: crate::page::Landed = Arc::new(move || {
+        // Long after the page was handed over this still fires, for a picture say: one send
+        // that the thread wakes for and finds nothing to do.
+        let _ = again.send(Work::Landed);
+    });
+    let markup = script::read(
+        &text,
+        DocumentConfig {
+            // No size yet either: `Markup::lay_out` is told it.
+            base_url: Some(url.to_string()),
+            net_provider: Some(crate::page::telling(makings.net, landed)),
+            navigation_provider: Some(makings.links as _),
+            // No shell yet: `Markup::join` gives it the window's when it gets there.
+            font_ctx: crate::fonts::for_document(),
+            ..Default::default()
+        },
+    );
+    (url, markup)
+}
+
+/// Wakes the measuring loop below the way the event loop's proxy wakes the window.
+struct Knock(Mutex<Sender<()>>);
+
+impl std::task::Wake for Knock {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.lock().unwrap().send(());
+    }
+}
+
+/// `--headless --arrival`: what a page arriving costs the thread the window lives on, measured
+/// on the window's own code with no window. A blank tab is opened, laid out and painted; then
+/// the tab goes to `url`, and from there every turn of the loop is timed as the event loop
+/// would run it: the poll that takes messages in, then the frame (lay out, paint) if anything
+/// changed. Nothing else can happen on that thread during a turn: no key, no scroll, no paint.
+/// `longest_ms` is the worst of them, `busy_ms` their sum, `shown_ms` the time from asking to
+/// the end of the first frame with the page in it.
+pub fn arrival(url: Url, width: u32, height: u32, scale: f32, loads: u32, screenshot: Option<String>) -> Result<(), String> {
+    let (tx, woken) = mpsc::channel::<()>();
+    let landed = Mutex::new(tx.clone());
+    let net = Net::new(Arc::new(move |_doc: usize| {
+        let _ = landed.lock().unwrap().send(());
+    }));
+    let waker = Waker::from(Arc::new(Knock(Mutex::new(tx))));
+    let mut browser = Browser::new(net, Url::parse(BLANK).expect("about:blank is a URL"));
+    browser.chrome.set_viewport(Viewport::new(width, height, scale, blitz_traits::shell::ColorScheme::Light));
+    let clock = Instant::now();
+    let frame = |browser: &mut Browser| {
+        let now = Timestamp::from_duration(clock.elapsed());
+        browser.resolve_and_settle(now, Some(&waker));
+        crate::headless::paint(&mut browser.chrome, width, height, scale as f64);
+    };
+    browser.poll(Some(Context::from_waker(&waker)));
+    frame(&mut browser);
+
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1e3;
+    let (mut busy, mut shown, mut turns, mut longest_poll, mut longest_frame) = (0f64, 0f64, 0u32, 0f64, 0f64);
+    for _ in 0..loads {
+        let asked = Instant::now();
+        browser.load(0, url.clone(), Kind::Reload);
+        // Asking is a turn too.
+        (busy, shown, turns, longest_poll, longest_frame) = (ms(asked), 0.0, 1, ms(asked), 0.0);
+        loop {
+            // Idle when the page is in, nothing is on the wire and nothing woke the loop for a
+            // while: a timer the page set for later is not part of its arrival.
+            let quiet = !browser.tabs[0].loading && browser.net.provider.is_empty();
+            match woken.recv_timeout(Duration::from_millis(if quiet { 40 } else { 5000 })) {
+                Ok(()) => while woken.try_recv().is_ok() {},
+                Err(_) if quiet => break,
+                Err(_) => return Err("the page never arrived".into()),
+            }
+            turns += 1;
+            let was_loading = browser.tabs[0].loading;
+            let began = Instant::now();
+            browser.poll(Some(Context::from_waker(&waker)));
+            let polled = ms(began);
+            let began = Instant::now();
+            frame(&mut browser);
+            let framed = ms(began);
+            longest_poll = longest_poll.max(polled);
+            longest_frame = longest_frame.max(framed);
+            busy += polled + framed;
+            if was_loading && !browser.tabs[0].loading {
+                shown = ms(asked);
+            }
+        }
+    }
+    let usage = crate::stats::usage();
+    if let Some(path) = screenshot {
+        browser.resolve_and_settle(Timestamp::from_duration(clock.elapsed()), Some(&waker));
+        let pixels = crate::headless::paint(&mut browser.chrome, width, height, scale as f64);
+        crate::headless::write_png(std::path::Path::new(&path), &pixels, width, height)?;
+    }
+    let longest = longest_poll.max(longest_frame);
+    println!(
+        "{{\"shown_ms\":{shown:.2},\"longest_ms\":{longest:.2},\"longest_poll_ms\":{longest_poll:.2},\"longest_frame_ms\":{longest_frame:.2},\"busy_ms\":{busy:.2},\"turns\":{turns},\"anon_kib\":{},\"threads\":{},\"title\":{:?}}}",
+        usage.anon_kib, usage.threads, browser.tabs[0].title,
+    );
+    Ok(())
+}
+
 /// Something the toolbar, the keyboard or the page asked for.
 enum Action {
     /// Load what is typed in the URL bar.
@@ -162,6 +403,9 @@ enum Msg {
     /// A link was followed or a form submitted inside a tab's page.
     Navigate { tab: u64, url: Url },
     Fetched { tab: u64, generation: u64, kind: Kind, asked: Url, result: Result<(String, Bytes), String> },
+    /// A page fetched and read away from the window's thread and, if it runs no scripts, laid
+    /// out there too.
+    Prepared { tab: u64, generation: u64, kind: Kind, url: Url, markup: script::Markup },
     /// The scripts a parsed page names have been fetched; it can run them and be shown.
     Scripts { tab: u64, generation: u64, sources: HashMap<Url, String> },
 }
@@ -262,6 +506,10 @@ struct Browser {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     wake: Wake,
+    /// The page thread's queue, once a page has been asked for.
+    reader: Option<Sender<Work>>,
+    /// The size of the place pages are shown in, as of the last frame.
+    page_area: Area,
     tabs: Vec<Tab>,
     active: usize,
     next_tab: u64,
@@ -343,6 +591,8 @@ impl Browser {
             tx,
             rx,
             wake: Wake::default(),
+            reader: None,
+            page_area: Area::default(),
             tabs: Vec::new(),
             active: 0,
             next_tab: 1,
@@ -537,6 +787,15 @@ impl Browser {
             self.describe();
         }
 
+        // What the page's document needs from this thread, taken now: the rest of its making
+        // happens off it.
+        let elsewhere = self.reader().map(|reader| {
+            let makings = Makings {
+                net: self.net.for_documents(),
+                links: Arc::clone(&self.tabs[index].links),
+            };
+            (reader, makings)
+        });
         let provider = Arc::clone(&self.net.provider);
         let tx = self.tx.clone();
         let wake = self.wake.clone();
@@ -545,9 +804,46 @@ impl Browser {
                 .fetch_async(crate::page::document_request(url.clone(), matches!(kind, Kind::Reload)))
                 .await
                 .map_err(|e| e.to_string());
-            let _ = tx.send(Msg::Fetched { tab: id, generation, kind, asked: url, result });
-            wake.wake();
+            match elsewhere {
+                Some((reader, makings)) => {
+                    let ticket = Ticket { tab: id, generation, kind };
+                    let again = reader.clone();
+                    let _ = reader.send(Work::Read(Box::new(Reading { ticket, asked: url, result, makings, again })));
+                }
+                None => {
+                    let _ = tx.send(Msg::Fetched { tab: id, generation, kind, asked: url, result });
+                    wake.wake();
+                }
+            }
         });
+    }
+
+    /// The page thread's queue, starting the thread if this is the first page. None when pages
+    /// are read on the window's thread: by `WISP_LOAD_THREAD=0`, or because no thread could be
+    /// started.
+    fn reader(&mut self) -> Option<Sender<Work>> {
+        if !load_thread() {
+            return None;
+        }
+        if self.reader.is_none() {
+            let (queue, work) = mpsc::channel();
+            let (back, wake, area) = (self.tx.clone(), self.wake.clone(), Arc::clone(&self.page_area));
+            let started = std::thread::Builder::new()
+                .name("wisp-page".into())
+                .stack_size(PAGE_STACK)
+                .spawn(move || page_thread(work, back, wake, area));
+            self.reader = started.is_ok().then_some(queue);
+        }
+        self.reader.clone()
+    }
+
+    /// A page has just been let go of. Its memory belongs to the thread that made it, which
+    /// only gives memory back when it next has something to do: this is something to do.
+    fn tidy(&self) {
+        if let Some(reader) = &self.reader {
+            let _ = reader.send(Work::Tidy);
+        }
+        crate::tidy_memory();
     }
 
     /// Remember where the page on screen is scrolled to, before something replaces it.
@@ -560,24 +856,10 @@ impl Browser {
         }
     }
 
+    /// Read a fetched page on this thread and show it: for `about:blank`, for a page that
+    /// could not be read elsewhere, and for `WISP_LOAD_THREAD=0`.
     fn show(&mut self, index: usize, kind: Kind, asked: Url, result: Result<(String, Bytes), String>) {
-        let (url, markup) = match result {
-            Ok((final_url, body)) => {
-                let mut url = Url::parse(&final_url).unwrap_or_else(|_| asked.clone());
-                // Where to scroll to is the browser's business: a server never sees it, and a
-                // redirect keeps it unless it names its own.
-                if url.fragment().is_none() {
-                    url.set_fragment(asked.fragment());
-                }
-                (url, crate::text::decode(&body).into_owned())
-            }
-            Err(error) => {
-                let markup = error_page(asked.as_str(), &error);
-                (asked, markup)
-            }
-        };
-
-        // Parsing happens here, on the window's thread: tens of milliseconds for a large page.
+        let (url, markup) = landed(asked, result);
         let parsed = script::parse(
             &markup,
             DocumentConfig {
@@ -591,6 +873,11 @@ impl Browser {
                 ..Default::default()
             },
         );
+        self.arrive(index, kind, url, parsed);
+    }
+
+    /// A page has been read: show it, or fetch the scripts it names first.
+    fn arrive(&mut self, index: usize, kind: Kind, url: Url, parsed: Parsed) {
         match parsed {
             Parsed::Ready(page) => self.present(index, kind, url, page),
             Parsed::Scripted(scripted) if scripted.wanted.is_empty() => {
@@ -648,6 +935,7 @@ impl Browser {
         let title = page.inner().find_title_node().map(|node| node.text_content());
         let (host, label) = (self.tabs[index].host, self.tabs[index].label);
         self.chrome.mutate().set_sub_document(host, page.boxed());
+        self.tidy();
 
         let tab = &mut self.tabs[index];
         let blank = url.as_str() == BLANK;
@@ -989,6 +1277,15 @@ impl Browser {
                         self.show(index, kind, asked, result);
                     }
                 }
+                Msg::Prepared { tab, generation, kind, url, mut markup } => {
+                    if let Some(index) = self.index_of(tab)
+                        && self.tabs[index].generation == generation
+                    {
+                        markup.join(Arc::clone(&self.chrome.shell_provider), self.page_viewport(index));
+                        // The engine for a page with scripts starts here, where it will run.
+                        self.arrive(index, kind, url, markup.finish());
+                    }
+                }
                 Msg::Scripts { tab, generation, sources } => {
                     if let Some(index) = self.index_of(tab)
                         && self.tabs[index].generation == generation
@@ -1120,6 +1417,16 @@ impl Document for Browser {
         }
         // Scrolling moves nothing in the layout, so it is in time for this frame's paint.
         self.apply_restores();
+        // For the page thread: how large to lay a page out. The first page of a window is asked
+        // for before the window exists, and waits there for this.
+        let area = Some(self.page_viewport(self.active));
+        let mut known = self.page_area.lock().unwrap();
+        if *known != area {
+            *known = area;
+            if let Some(reader) = &self.reader {
+                let _ = reader.send(Work::Landed);
+            }
+        }
         if let Some(frames) = &mut self.frames {
             frames.frame(began);
         }
@@ -1309,6 +1616,9 @@ mod tests {
 
     /// Run the browser's queue until the page it is loading is on screen, then lay out.
     fn settle(browser: &mut Browser) {
+        // As in a window: the toolbar's first frame does not wait for the first page, and a
+        // page with no scripts is not laid out until that frame has said how large pages are.
+        frame(browser);
         let deadline = Instant::now() + Duration::from_secs(5);
         while browser.tabs.iter().any(|tab| tab.loading) {
             assert!(Instant::now() < deadline, "the page never arrived");
@@ -1881,6 +2191,110 @@ mod tests {
     }
 
     const NONE: Duration = Duration::ZERO;
+
+    /// Run the browser's queue until the tab at `index` has its page, without the frame that
+    /// would lay it out.
+    fn arrive(browser: &mut Browser, index: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while browser.tabs[index].loading {
+            assert!(Instant::now() < deadline, "the page never arrived");
+            std::thread::sleep(Duration::from_millis(2));
+            browser.poll(None);
+        }
+    }
+
+    fn size_of(browser: &Browser, id: &str) -> (f32, f32) {
+        let host = browser.chrome.get_node(active(browser).host).unwrap();
+        let page = host.subdoc().expect("a page is shown").inner();
+        let size = page.get_node(page.get_element_by_id(id).unwrap()).unwrap().final_layout().size;
+        (size.width, size.height)
+    }
+
+    #[test]
+    fn a_page_without_scripts_arrives_laid_out_with_its_stylesheet() {
+        if !load_thread() {
+            return;
+        }
+        let page = "<!doctype html><title>Styled</title><link rel='stylesheet' href='/tall.css'>\
+                    <body style='margin: 0'><p id='p'>text</p>";
+        let root = serve(vec![
+            ("/", NONE, 200, page.into()),
+            ("/tall.css", Duration::from_millis(40), 200, "#p { height: 321px; width: 50%; margin: 0 }".into()),
+        ]);
+        let mut browser = browser_at(Url::parse(BLANK).unwrap());
+        browser.load(0, root, Kind::Push);
+        arrive(&mut browser, 0);
+        // No frame has run since the page was asked for: this layout is the page thread's, at
+        // the width the window's last frame gave pages.
+        assert_eq!(size_of(&browser, "p"), (500.0, 321.0));
+        assert_eq!(active(&browser).title, "Styled");
+        frame(&mut browser);
+        assert_eq!(size_of(&browser, "p"), (500.0, 321.0));
+    }
+
+    #[test]
+    fn a_page_asked_for_before_there_was_a_window_can_still_ask_to_be_repainted() {
+        struct Counting(std::sync::atomic::AtomicUsize);
+        impl blitz_traits::shell::ShellProvider for Counting {
+            fn request_redraw(&self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let tall = "<!doctype html><title>Tall</title><body><div style='height: 5000px'>tall</div>";
+        let root = serve(vec![("/", Duration::from_millis(30), 200, tall.into())]);
+        // As the window does it: the browser is made, and asks for its first page, and only
+        // then is there a window to give it a shell and a size.
+        let mut browser = Browser::new(Net::new(Arc::new(NoWake)), root);
+        let shell = Arc::new(Counting(Default::default()));
+        browser.chrome.set_shell_provider(shell.clone());
+        browser.chrome.set_viewport(Viewport::new(1000, 700, 1.0, ColorScheme::Light));
+        settle(&mut browser);
+        assert_eq!(active(&browser).title, "Tall");
+
+        send(&mut browser, UiEventData::PointerMove(pointer(500.0, 400.0, false)));
+        let before = shell.0.load(std::sync::atomic::Ordering::Relaxed);
+        send(
+            &mut browser,
+            UiEventData::Wheel(BlitzWheelEvent {
+                delta: BlitzWheelDelta::Pixels(0.0, -300.0),
+                phase: BlitzWheelPhase::Moved,
+                source: BlitzWheelSource::Wheel,
+                coords: coords(500.0, 400.0),
+                buttons: MouseEventButtons::None,
+                mods: Modifiers::empty(),
+                element: Default::default(),
+            }),
+        );
+        assert_eq!(page_scroll(&browser), 300.0);
+        assert!(shell.0.load(std::sync::atomic::Ordering::Relaxed) > before, "the scrolled page asked for a repaint");
+    }
+
+    #[test]
+    fn a_page_waiting_for_its_stylesheet_does_not_hold_the_next_one() {
+        if !load_thread() {
+            return;
+        }
+        let slow = "<!doctype html><title>Slow</title><link rel='stylesheet' href='/slow.css'><p id='p'>slow</p>";
+        let root = serve(vec![
+            ("/slow", NONE, 200, slow.into()),
+            ("/slow.css", Duration::from_millis(600), 200, "#p { height: 50px }".into()),
+            ("/quick", NONE, 200, "<!doctype html><title>Quick</title><p id='p'>quick</p>".into()),
+        ]);
+        let mut browser = browser_at(Url::parse(BLANK).unwrap());
+        browser.load(0, root.join("slow").unwrap(), Kind::Push);
+        // Long enough for the slow page to be read and to be waiting.
+        std::thread::sleep(Duration::from_millis(100));
+        browser.poll(None);
+        assert!(browser.tabs[0].loading, "the page waits for its stylesheet");
+
+        browser.open_tab(root.join("quick").unwrap());
+        arrive(&mut browser, 1);
+        assert_eq!(browser.tabs[1].title, "Quick");
+        assert!(browser.tabs[0].loading, "and the page asked for after it did not wait with it");
+
+        arrive(&mut browser, 0);
+        assert_eq!(browser.tabs[0].title, "Slow");
+    }
 
     #[test]
     fn a_fetch_does_not_hold_the_page_while_the_server_thinks() {

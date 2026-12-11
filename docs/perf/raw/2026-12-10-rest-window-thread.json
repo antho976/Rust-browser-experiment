@@ -1,0 +1,88 @@
+{
+ "meta": {
+  "when": "2026-12-11 00:00:44",
+  "viewport": [
+   1280,
+   800
+  ],
+  "runs": 3,
+  "settle_s": 8,
+  "watch_s": 20,
+  "scroll": false,
+  "label": ""
+ },
+ "runs": [
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 45984,
+   "anon_kib": 23644,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "article",
+   "run": 0
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 115778,
+   "anon_kib": 93820,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "table",
+   "run": 0
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 45918,
+   "anon_kib": 23648,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "article",
+   "run": 1
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 115630,
+   "anon_kib": 93816,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "table",
+   "run": 1
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 45731,
+   "anon_kib": 23644,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "article",
+   "run": 2
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 115807,
+   "anon_kib": 94084,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "table",
+   "run": 2
+  }
+ ]
+}
