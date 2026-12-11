@@ -60,9 +60,11 @@ def browsers(wisp):
     """
     table = {}
     if wisp:
-        table["wisp"] = (lambda url, prof: [wisp, "--fullscreen", url], {})
-        # The same build with its glyph cache off: what the cache buys, measured side by side.
-        table["wisp-nocache"] = (lambda url, prof: [wisp, "--fullscreen", url], {"WISP_GLYPH_CACHE": "0"})
+        # As a person runs it, disk cache and all, but with the cache in this run's own folder.
+        table["wisp"] = (lambda url, prof: [wisp, "--fullscreen", "--cache-dir", str(prof / "cache"), url], {})
+        # The same build with one part off: what that part costs or buys, measured side by side.
+        table["wisp-noglyphs"] = (lambda url, prof: [wisp, "--fullscreen", "--cache-dir", str(prof / "cache"), url], {"WISP_GLYPH_CACHE": "0"})
+        table["wisp-nodisk"] = (lambda url, prof: [wisp, "--fullscreen", "--no-cache", url], {})
     ff = shutil.which("firefox")
     if ff:
         def firefox(url, prof):
@@ -205,7 +207,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="wisp-rest-", dir=HERE / "out") as tmp:
             table = browsers(args.wisp if Path(args.wisp).exists() else None)
-            default = [b for b in table if b != "wisp-nocache"]
+            default = [b for b in table if not b.startswith("wisp-")]
             names = [b for b in (args.browsers.split(",") if args.browsers else default) if b in table]
             for i in range(args.runs):
                 for page, url in pages.items():

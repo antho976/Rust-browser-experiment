@@ -31,11 +31,14 @@ pub struct Options {
     /// An expression to evaluate in the loaded page and print: for finding out what a page's
     /// scripts see.
     pub eval: Option<String>,
+    /// Keep what servers send in this folder. A headless load keeps nothing unless told to, so
+    /// that a cold load is cold.
+    pub cache: Option<std::path::PathBuf>,
 }
 
 pub fn run(opts: Options) -> Result<(), String> {
     let start = Instant::now();
-    let loader = Loader::new();
+    let loader = Loader::new(opts.cache.clone());
     let mut page = loader.load(&opts.url, page::viewport(opts.width, opts.height, opts.scale))?;
 
     let doc_height = page.document.inner().root_element().final_layout().size.height;

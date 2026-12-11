@@ -32,6 +32,9 @@ wisp [options] <url or file>
   --scroll-frames <n>   after loading, paint <n> frames scrolling 15 px each and time them
   --no-js               never run a page's scripts (also WISP_JS=0)
   --eval <js>           after loading, print the value of this expression in the page
+  --cache-dir <dir>     keep what servers send here (the window's default is ~/.cache/wisp/http;
+                        a headless load keeps nothing unless this is given)
+  --no-cache            keep nothing on disk (also WISP_CACHE=0)
 ";
 
 fn main() -> ExitCode {
@@ -55,13 +58,13 @@ fn run(mode: Mode) -> Result<(), String> {
     let _profile = profile::Session::from_env();
     match mode {
         Mode::Headless(opts) => headless::run(opts),
-        Mode::Window { url, width, height, fullscreen } => window::run(url, width, height, fullscreen),
+        Mode::Window { url, width, height, fullscreen, cache } => window::run(url, width, height, fullscreen, cache),
     }
 }
 
 enum Mode {
     Headless(headless::Options),
-    Window { url: Url, width: u32, height: u32, fullscreen: bool },
+    Window { url: Url, width: u32, height: u32, fullscreen: bool, cache: Option<std::path::PathBuf> },
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
@@ -71,6 +74,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
     let mut fullscreen = false;
     let mut scroll_frames = 0;
     let mut eval = None;
+    let mut cache_dir: Option<std::path::PathBuf> = None;
+    let mut no_cache = std::env::var_os("WISP_CACHE").is_some_and(|v| v == "0");
     let mut target = None;
     if std::env::var_os("WISP_JS").is_some_and(|v| v == "0") {
         script::disable();
@@ -93,6 +98,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
             "--scroll-frames" => {
                 scroll_frames = args.next().and_then(|v| v.parse().ok()).ok_or("--scroll-frames needs a count")?;
             }
+            "--cache-dir" => cache_dir = Some(args.next().ok_or("--cache-dir needs a folder")?.into()),
+            "--no-cache" => no_cache = true,
             "--eval" => eval = Some(args.next().ok_or("--eval needs an expression")?),
             "--scale" => {
                 scale = args.next().and_then(|v| v.parse().ok()).ok_or("--scale needs a number")?;
@@ -110,7 +117,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Mode, String> {
         if full_page.is_some() || screenshot.is_some() || print_stats || scroll_frames > 0 || eval.is_some() {
             return Err("--screenshot, --full-page, --stats, --scroll-frames and --eval need --headless".into());
         }
-        return Ok(Mode::Window { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, fullscreen });
+        let cache = if no_cache { None } else { cache_dir.or_else(page::default_cache_dir) };
+        return Ok(Mode::Window { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, fullscreen, cache });
     }
-    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats, scroll_frames, eval }))
+    Ok(Mode::Headless(headless::Options { url: address::from_typed(&target).ok_or_else(|| format!("{target}: not a URL"))?, width, height, scale, full_page, screenshot, print_stats, scroll_frames, eval, cache: cache_dir.filter(|_| !no_cache) }))
 }

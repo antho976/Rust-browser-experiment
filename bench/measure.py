@@ -94,6 +94,14 @@ def serve():
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Headers and body leave together. Unbuffered they are two small packets, and on a
+    # connection that has been used before the second waits about 40 ms for the first to be
+    # acknowledged: a delay of this server's own, charged to whichever browser asked.
+    wbufsize = 1 << 16
+
+    def do_GET(self):
+        super().do_GET()
+        self.wfile.flush()
 
     def log_message(self, *args):
         pass

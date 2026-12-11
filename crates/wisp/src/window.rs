@@ -21,7 +21,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use blitz_shell::{BlitzApplication, BlitzShellProxy, WindowConfig, create_default_event_loop};
 use blitz_traits::events::{DomEvent, DomEventData, EventState, UiEvent, UiEventData};
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider};
-use blitz_traits::net::{Bytes, Request};
+use blitz_traits::net::Bytes;
 use blitz_traits::shell::Viewport;
 use blitz_traits::time::Timestamp;
 use keyboard_types::{Key, Modifiers, NamedKey};
@@ -34,12 +34,12 @@ use crate::page::Net;
 use crate::find::Match;
 use crate::script::{self, PageDoc, Parsed, Scripted};
 
-pub fn run(start: Url, width: u32, height: u32, fullscreen: bool) -> Result<(), String> {
+pub fn run(start: Url, width: u32, height: u32, fullscreen: bool, cache: Option<std::path::PathBuf>) -> Result<(), String> {
     let event_loop = create_default_event_loop();
     let (proxy, events) = BlitzShellProxy::new(event_loop.create_proxy());
 
     // A resource landing asks the window to redraw; the redraw's resolve picks it up.
-    let net = Net::new(Arc::new(proxy.clone()));
+    let net = Net::with_cache(Arc::new(proxy.clone()), cache);
     let browser = Browser::new(net, start);
 
     let attributes = WindowAttributes::default()
@@ -481,7 +481,7 @@ impl Browser {
         let wake = self.wake.clone();
         self.net.runtime.spawn(async move {
             let result = provider
-                .fetch_async(Request::get(url.clone()))
+                .fetch_async(crate::page::document_request(url.clone(), matches!(kind, Kind::Reload)))
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(Msg::Fetched { tab: id, generation, kind, asked: url, result });

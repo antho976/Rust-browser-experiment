@@ -2,6 +2,7 @@
 //!
 //! Every phase is timed, because the experiment is about where the time and memory go.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -49,17 +50,27 @@ pub struct Net {
 
 impl Net {
     /// `waker` is called, from a network thread, each time a document's resource lands.
+    /// Nothing is kept on disk.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(waker: Arc<dyn NetWaker>) -> Self {
-        // Two workers: the network is waiting, not computing.
+        Self::with_cache(waker, None)
+    }
+
+    /// As `new`, keeping what servers send in `cache` between runs when it is given.
+    pub fn with_cache(waker: Arc<dyn NetWaker>, cache: Option<PathBuf>) -> Self {
+        // Two workers: the network is waiting, not computing. The blocking pool is for name
+        // lookups and the cache's files; its threads leave soon after the work does.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_keep_alive(Duration::from_secs(2))
             .thread_name("wisp-net")
             .enable_all()
             .build()
             .expect("tokio runtime");
         let provider = {
             let _guard = runtime.enter();
-            Arc::new(Provider::new(Some(waker)))
+            Arc::new(Provider::with_cache(Some(waker), cache))
         };
         let documents =
             Arc::new(OnRuntime { handle: runtime.handle().clone(), provider: Arc::clone(&provider) });
@@ -105,12 +116,15 @@ const RESOURCE_BUDGET: Duration = Duration::from_secs(20);
 const TIMER_HORIZON: Duration = Duration::from_millis(250);
 
 impl Loader {
-    pub fn new() -> Self {
+    pub fn new(cache: Option<PathBuf>) -> Self {
         let (tx, woken) = mpsc::channel();
         let wake = tx.clone();
-        let net = Net::new(Arc::new(move |_doc: usize| {
-            let _ = tx.send(());
-        }));
+        let net = Net::with_cache(
+            Arc::new(move |_doc: usize| {
+                let _ = tx.send(());
+            }),
+            cache,
+        );
         Self { net, woken, wake }
     }
 
@@ -213,6 +227,28 @@ impl Loader {
     }
 }
 
+/// The request for a page itself. `fresh` is a reload: the server is asked whether its copy
+/// has changed even when the one on disk has not run out, which is what reload is for. The
+/// page's own resources still come from the cache, as they do in other browsers.
+pub fn document_request(url: Url, fresh: bool) -> Request {
+    use blitz_traits::net::http::header::{CACHE_CONTROL, HeaderValue};
+    let mut request = Request::get(url);
+    if fresh {
+        request.headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    }
+    request
+}
+
+/// Where the window keeps what servers send, when nobody says otherwise: the cache folder the
+/// desktop gives each person, under Wisp's name.
+pub fn default_cache_dir() -> Option<PathBuf> {
+    let base = match std::env::var_os("XDG_CACHE_HOME").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME").filter(|dir| !dir.is_empty())?).join(".cache"),
+    };
+    base.is_absolute().then(|| base.join("wisp").join("http"))
+}
+
 pub fn viewport(width: u32, height: u32, scale: f32) -> Viewport {
     Viewport::new(
         (width as f32 * scale) as u32,
@@ -224,4 +260,75 @@ pub fn viewport(width: u32, height: u32, scale: f32) -> Viewport {
 
 fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A server whose every answer may be kept for an hour, and a count of what it was asked.
+    fn cacheable() -> (Url, Arc<AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let root = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let count = Arc::clone(&count);
+                std::thread::spawn(move || {
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                    let request = lines.next().and_then(Result::ok).unwrap_or_default();
+                    for line in lines {
+                        if line.map_or(true, |line| line.is_empty()) {
+                            break;
+                        }
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let (kind, body) = if request.contains("/look.css") {
+                        ("text/css", "p { color: rgb(1, 2, 3) }")
+                    } else {
+                        ("text/html", "<link rel=stylesheet href=look.css><p>kept</p>")
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncache-control: max-age=3600\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        (root, asked)
+    }
+
+    /// One visit by a browser that has just started.
+    fn visit(url: &Url, cache: Option<PathBuf>) {
+        let page = Loader::new(cache).load(url, viewport(800, 600, 1.0)).expect("the page loads");
+        assert_eq!(page.times.unfinished, 0);
+    }
+
+    #[test]
+    fn a_second_visit_is_answered_from_the_disk_cache() {
+        let dir = std::env::temp_dir().join(format!("wisp-test-cache-{}", std::process::id()));
+        let (url, asked) = cacheable();
+
+        visit(&url, Some(dir.clone()));
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "the page and its stylesheet");
+        visit(&url, Some(dir.clone()));
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "a second visit asks the server nothing");
+
+        // A reload asks the server about the page again, cache or no cache.
+        let loader = Loader::new(Some(dir.clone()));
+        let request = document_request(url.clone(), true);
+        loader.net.runtime.block_on(loader.net.provider.fetch_async(request)).expect("an answer");
+        assert_eq!(asked.load(Ordering::SeqCst), 3, "reload reaches the server");
+
+        // With no cache folder, nothing is kept and nothing kept is read.
+        visit(&url, None);
+        assert_eq!(asked.load(Ordering::SeqCst), 5);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
