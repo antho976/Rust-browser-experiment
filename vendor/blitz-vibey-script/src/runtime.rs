@@ -25,6 +25,7 @@ mod css;
 mod events;
 mod fetch;
 // wisp: script elements a script adds to the page
+pub(crate) mod images;
 pub(crate) mod inserted;
 mod modules;
 mod timers;

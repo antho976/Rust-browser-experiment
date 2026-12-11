@@ -117,6 +117,7 @@ pub(crate) fn scripts_may_start(ctx: &DomCtx) {
 
 pub(crate) fn joined(ctx: &DomCtx, parent: NodeId, nodes: &[NodeId]) {
     scripts_may_start(ctx);
+    crate::runtime::images::joined(ctx, nodes);
     if !nodes.is_empty() && watching(ctx) {
         note(ctx, Change::Added { parent, nodes: nodes.to_vec() });
     }

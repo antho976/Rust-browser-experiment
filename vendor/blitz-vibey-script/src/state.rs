@@ -116,6 +116,15 @@ pub(crate) struct RuntimeState {
     /// wisp: the prototype of each HTML element met so far that has properties of its own,
     /// by its name; `None` for one that has none (`dom::tag_proto`)
     pub tag_protos: HashMap<String, Option<JsObject>>,
+    /// wisp: the function each `on<event>` attribute met so far stands for, with the text it
+    /// was made from; `None` for text that would not compile (`runtime/events.rs`)
+    pub attribute_handlers: HashMap<(NodeId, String), (String, Option<JsObject>)>,
+    /// wisp: images that have not been told how their picture went (`runtime/images.rs`)
+    pub awaited_images: Vec<crate::runtime::images::Awaited>,
+    /// wisp: and those that have, with the source they were told about and the picture
+    pub told_images: HashMap<NodeId, (String, Option<u64>)>,
+    /// wisp: nodes that may be such images, or hold some, not looked at yet
+    pub images_to_look_at: Vec<NodeId>,
     /// wisp: script elements a script made, which have not started (`runtime/inserted.rs`)
     pub fresh_scripts: Vec<NodeId>,
     /// wisp: those that started and wait for their text, in the order they were added

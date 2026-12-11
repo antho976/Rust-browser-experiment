@@ -2763,6 +2763,63 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// An image said neither `load` nor `error`, and its natural size was the size it was
+    /// laid out at: YouTube keeps a thumbnail invisible until it has said `load`.
+    #[test]
+    fn an_image_says_when_its_picture_is_here() {
+        let dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let page = format!(
+            "<!doctype html><body><p id='out'>-</p><img id='parsed' width='40' src='{dot}' onload='said.push(\"parsed \" + this.naturalWidth)'>\
+            <img id='bare' width='40'><script>\
+            var said = [];\
+            const show = () => {{ document.getElementById('out').textContent = said.slice().sort().join(', '); }};\
+            const made = document.createElement('img');\
+            made.width = 40;\
+            made.addEventListener('load', (event) => {{ said.push('made ' + made.naturalWidth + 'x' + made.naturalHeight + ' ' + made.complete + ' ' + event.bubbles); show(); }});\
+            made.src = '{dot}';\
+            said.push('before ' + made.complete + ' ' + made.naturalWidth);\
+            document.body.appendChild(made);\
+            const empty = document.createElement('img');\
+            empty.onerror = () => {{ said.push('empty error'); show(); }};\
+            empty.src = '';\
+            document.body.appendChild(empty);\
+            const bare = document.getElementById('bare');\
+            bare.onerror = bare.onload = () => said.push('bare was told something');\
+            said.push('bare ' + bare.complete);\
+            document.getElementById('parsed').addEventListener('load', show);\
+        </script>"
+        );
+        let root = serve(vec![("/", NONE, 200, page)]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "bare true, before false 0, empty error, made 1x1 true false, parsed 1");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
+    /// A handler written in the markup ran only for `<body onload>`.
+    #[test]
+    fn a_handler_written_in_the_markup_runs() {
+        let page = "<!doctype html><body><p id='out'>-</p>\
+            <form id='form'><input id='field' value='typed' onchange='said.push(value + \" \" + form.id + \" \" + event.type)'></form>\
+            <a id='link' href='/elsewhere' onclick='said.push(this.id + \" \" + title); return false' title='tip'>go</a>\
+            <b id='broken' onclick='this is not script'>x</b><script>\
+            var said = [];\
+            const link = document.getElementById('link'), field = document.getElementById('field');\
+            said.push(link.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })));\
+            field.dispatchEvent(new Event('change'));\
+            link.setAttribute('onclick', 'said.push(\"again\")');\
+            link.click();\
+            link.onclick = () => said.push('property');\
+            link.click();\
+            document.getElementById('broken').click();\
+            document.getElementById('out').textContent = said.join(', ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "link tip, false, typed form change, again, property");
+        // The one error is the markup that is not script, said once.
+        assert_eq!(active(&browser).js_errors, 1);
+    }
+
     /// `document.all` was plain `undefined`. YouTube's sanitizer lets a falsy value through
     /// when it `!== document.all`, so every binding whose value was `undefined` got its
     /// rejected-value marker instead, a string, and what should have been shown stayed hidden.

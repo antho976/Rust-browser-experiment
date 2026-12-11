@@ -149,11 +149,6 @@ pub(super) fn install(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "tabIndex", Some(tab_index), Some(set_tab_index), context);
 }
 
-/// An image is always "complete": nothing here waits on one from script.
-fn always(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(true.into())
-}
-
 /// What the element named `tag` has of its own, onto `proto`. The lists are HTML's.
 pub(super) fn install_for(tag: &str, proto: &JsObject, context: &mut Context) {
     reflect!(tag, proto, context, attr_getter, attr_setter, [
@@ -230,9 +225,10 @@ pub(super) fn install_for(tag: &str, proto: &JsObject, context: &mut Context) {
         "cols" => "cols", 20, "textarea"; "rows" => "rows", 2, "textarea"; "size" => "size", 0, "input select";
     ]);
     if tag == "img" {
-        define_accessor(proto, "complete", Some(always), None, context);
-        define_accessor(proto, "naturalWidth", Some(super::attributes::get_width), None, context);
-        define_accessor(proto, "naturalHeight", Some(super::attributes::get_height), None, context);
+        use crate::runtime::images;
+        define_accessor(proto, "complete", Some(images::complete), None, context);
+        define_accessor(proto, "naturalWidth", Some(images::natural_width), None, context);
+        define_accessor(proto, "naturalHeight", Some(images::natural_height), None, context);
     }
     if has("a option script title", tag) {
         use crate::dom::node::{set_text_content, text_content};

@@ -196,6 +196,10 @@ impl ScriptDocument {
         }
         self.scripts_executed = true;
 
+        // wisp: the images the parser made wait for their pictures like any other
+        let root = self.inner.borrow().root_node().id;
+        crate::runtime::images::joined(&self.runtime.ctx, &[root]);
+
         // wisp: `defer`, `async` and modules run after the scripts that would have blocked
         // the parser. The sort is stable: document order within each group.
         let mut scripts = self.collect_scripts();
@@ -583,6 +587,13 @@ impl Document for ScriptDocument {
         }
         // wisp: the scripts the page added whose text is here
         ran |= self.runtime.run_arrived_scripts();
+        // wisp: and the images whose pictures are. What has landed is taken in first: the
+        // embedder may drive scripts before it resolves the document, and the last picture
+        // of a page would then never be told of.
+        if self.runtime.awaits_images() {
+            self.inner.borrow_mut().handle_messages();
+            ran |= self.runtime.settle_images();
+        }
 
         // Dispatch events queued on the document by scripts (e.g. focus events from
         // `element.focus()`) or by the embedder since it was last driven

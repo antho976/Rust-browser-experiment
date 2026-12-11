@@ -94,8 +94,8 @@ can use (not drawn), sheets a script makes, and a fix to the engine's `this`.
 **YouTube's home page renders**, with no script errors, at about 6 s of CPU (20.6 before the
 engine's scopes got an index, `docs/perf/SCOPES-2026-12-11.md`) and 480 MiB. **GitHub's
 repository page loads**, with no script errors, at 2.4 s and 215 MiB. **YouTube's search
-results render** (16 s, 721 MiB), without thumbnails: an image never says `load`. Next:
-that, YouTube's watch page, the search page's CPU, then drawing shadow trees.
+results render** with their thumbnails (17 s, 740 MiB). Next: YouTube's watch page, the
+search page's CPU and memory, then drawing shadow trees.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -219,8 +219,9 @@ Things the readings showed and nobody has explained or acted on yet.
   threads for wall time; unmeasured.
 - The stripped binary is 44.9 MiB: 20.0 before the script engine, 30.5 with it, and 14.4
   more for `Intl`'s data in every locale. A smaller set of locales has not been tried.
-- An `<img>` fires neither `load` nor `error`, and `naturalWidth` is the laid-out width.
-- YouTube's search page: 16 s of CPU and 700 MiB. Its one profile predates the last fix
+- A picture that fails is told `error` only after 30 s (Blitz does not say it failed), and
+  an image outside the page is never fetched (`docs/perf/SITES-2026-12-11.md`, sixth round).
+- YouTube's search page: 17 s of CPU and 740 MiB. Its one profile predates the last fix
   (a quarter garbage collection, a fifth style read back with layout forced each time).
 - The profiler (`--features profile`) crashed twice in three runs on that page; the same
   binary without `WISP_PROFILE` does not.

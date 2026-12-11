@@ -126,6 +126,43 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
     }
 }
 
+/// wisp: the text of `node`'s `on<event>` attribute, if it has one.
+fn handler_attribute(doc: &blitz_dom::BaseDocument, node: NodeId, on_name: &str) -> Option<String> {
+    let element = doc.get_node(node)?.element_data()?;
+    let found = element.attrs().iter().find(|attribute| &*attribute.name.local == on_name)?;
+    Some(found.value.clone())
+}
+
+/// wisp: the function `node`'s `on<event>` attribute stands for, made once for each text the
+/// attribute has had. Its code sees the element's and the document's properties as names,
+/// as HTML has it: `<input onchange="send(value)">`.
+fn attribute_handler(ctx: &DomCtx, node: NodeId, on_name: &str, context: &mut Context) -> Option<JsObject> {
+    let code = handler_attribute(&ctx.doc.borrow(), node, on_name)?;
+    let key = (node, on_name.to_string());
+    if let Some((made_from, handler)) = ctx.state.borrow().attribute_handlers.get(&key) {
+        if *made_from == code {
+            return handler.clone();
+        }
+    }
+    let maker = format!("(function () {{ with (document) {{ with (this) {{ return function (event) {{\n{code}\n}}; }} }} }})");
+    let element: JsValue = node_wrapper(ctx, node, context).into();
+    let handler = context
+        .eval(boa_engine::Source::from_bytes(maker.as_bytes()))
+        .and_then(|maker| match maker.as_object() {
+            Some(maker) => maker.call(&element, &[], context),
+            None => Ok(JsValue::undefined()),
+        });
+    let handler = match handler {
+        Ok(handler) => handler.as_object(),
+        Err(error) => {
+            report_js_error(ctx, context, &format!("the {on_name} attribute"), &error);
+            None
+        }
+    };
+    ctx.state.borrow_mut().attribute_handlers.insert(key, (code, handler.clone()));
+    handler
+}
+
 impl ScriptRuntime {
     /// Install the `<body onload="...">` attribute (if any) as the window's
     /// `load` event handler, per the HTML spec (event handler attributes on
@@ -232,7 +269,11 @@ impl ScriptRuntime {
             let wrapper_hit = chain
                 .iter()
                 .any(|node_id| state.node_wrappers.contains_key(node_id));
-            registry_hit || wrapper_hit
+            // wisp: or on one whose markup has the handler (`<a onclick="...">`)
+            registry_hit || wrapper_hit || {
+                let doc = ctx.doc.borrow();
+                chain.iter().any(|node_id| handler_attribute(&doc, *node_id, &on_name.to_std_string_escaped()).is_some())
+            }
         };
         if !may_have_listeners {
             return false;
@@ -275,13 +316,24 @@ impl ScriptRuntime {
                 }
             }
             let wrapper = ctx.state.borrow().node_wrappers.get(&node_id).cloned();
+            let mut by_property = false;
             if let Some(wrapper) = wrapper {
                 if let Ok(handler) = wrapper.get(on_name.clone(), context) {
                     if let Some(handler) = handler.as_object() {
                         if handler.is_callable() {
                             callbacks.push(handler);
+                            by_property = true;
                         }
                     }
+                }
+            }
+            // wisp: the handler written in the markup, when script has set none in its place.
+            // It was there before any listener a script added, and runs before them.
+            let mut by_attribute = None;
+            if !by_property {
+                by_attribute = attribute_handler(&ctx, node_id, &on_name.to_std_string_escaped(), context);
+                if let Some(handler) = &by_attribute {
+                    callbacks.insert(0, handler.clone());
                 }
             }
 
@@ -297,10 +349,19 @@ impl ScriptRuntime {
 
             for callback in callbacks {
                 any_called = true;
-                if let Err(error) =
-                    callback.call(&current_target, &[event_obj.clone().into()], context)
-                {
-                    report_js_error(&ctx, context, "event listener", &error);
+                match callback.call(&current_target, &[event_obj.clone().into()], context) {
+                    Err(error) => report_js_error(&ctx, context, "event listener", &error),
+                    // wisp: `onclick="return false"` is how markup cancels an event
+                    Ok(answer) => {
+                        let cancels = answer.as_boolean() == Some(false)
+                            && by_attribute.as_ref().is_some_and(|handler| JsObject::equals(handler, &callback));
+                        if cancels {
+                            let cancel = event_obj.get(JsString::from("preventDefault"), context);
+                            if let Some(cancel) = cancel.ok().and_then(|cancel| cancel.as_object()) {
+                                let _ = cancel.call(&event_obj.clone().into(), &[], context);
+                            }
+                        }
+                    }
                 }
                 if event_ref(&event_obj, &|event| event.stopped_immediate.get()) {
                     break 'chain;

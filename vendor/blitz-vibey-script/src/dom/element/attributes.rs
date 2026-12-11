@@ -34,6 +34,7 @@ pub(crate) fn write_attr(ctx: &DomCtx, node_id: NodeId, name: &str, value: &str)
     }
     if name == "src" {
         crate::dom::reactions::scripts_may_start(ctx);
+        crate::runtime::images::asked(ctx, node_id);
     }
 }
 
