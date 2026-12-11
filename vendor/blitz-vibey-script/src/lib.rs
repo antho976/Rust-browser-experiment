@@ -42,6 +42,18 @@ mod timers;
 pub use document::ScriptDocument;
 /// wisp: set to have each recorded script error carry its stack. For diagnosis: a stack is
 /// long, and a page can throw thousands of errors.
+/// wisp: what the script engine's garbage collector has done on this thread: how many
+/// collections, the milliseconds they took, the bytes and the number of the boxes it holds.
+pub fn gc_stats() -> (usize, f64, usize, usize) {
+    let stats = boa_gc::stats();
+    (stats.collections, stats.nanos as f64 / 1e6, stats.bytes, stats.boxes)
+}
+
+/// wisp: see `boa_gc::set_used_space_percentage`.
+pub fn set_gc_used_space_percentage(percent: usize) {
+    boa_gc::set_used_space_percentage(percent);
+}
+
 pub static ERROR_STACKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub use fetch::{

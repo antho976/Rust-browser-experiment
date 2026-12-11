@@ -545,7 +545,6 @@ dependencies = [
 [[package]]
 name = "boa_gc"
 version = "0.22.0"
-source = "git+https://github.com/DioxusLabs/boa?rev=781f6b1329e340febcc1ef38e760e717b3f322cd#781f6b1329e340febcc1ef38e760e717b3f322cd"
 dependencies = [
  "arrayvec",
  "boa_macros",

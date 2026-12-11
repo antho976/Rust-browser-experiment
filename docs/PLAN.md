@@ -235,8 +235,10 @@ Things the readings showed and nobody has explained or acted on yet.
   an image outside the page is never fetched (`docs/perf/SITES-2026-12-11.md`, sixth round).
 - YouTube's search page: 14 s of CPU and 750 MiB; its watch page with comments 16 s and
   790 MiB. Of the watch page's load 28% is the script engine's garbage collector, which
-  collects whenever its heap has grown by 43% and has no setting
-  (`docs/perf/LAYOUT-2026-12-11.md`).
+  collects whenever its heap has grown by 43%. Letting it double instead saves 13% of the
+  CPU and costs 11% more memory, which does not come back (`WISP_GC_PERCENT`; the default
+  is the engine's; `docs/perf/GC-2026-12-11.md`). What would make a collection cheaper is
+  in the engine's main crate, 154,000 lines that are not carried.
 - A script's question about a box when nothing has changed still walks the tree in Blitz
   (0.07 ms on 10,000 boxes), and one after a change rounds every box (0.7 ms).
 - Shadow trees are not drawn (`docs/perf/SITES-2026-12-11.md`, fourth round).

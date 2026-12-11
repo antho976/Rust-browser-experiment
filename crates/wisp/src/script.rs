@@ -253,6 +253,10 @@ impl Scripted {
         if std::env::var_os("WISP_JS_LOG").is_some() {
             blitz_vibey_script::ERROR_STACKS.store(true, Ordering::Relaxed);
         }
+        // For measuring: how full the engine's heap may stay after a collection.
+        if let Some(percent) = std::env::var("WISP_GC_PERCENT").ok().and_then(|percent| percent.parse().ok()) {
+            blitz_vibey_script::set_gc_used_space_percentage(percent);
+        }
         let (tx, rx) = mpsc::channel();
         let mut document = self.document.with_fetcher(Fetcher { sources, net, wake, tx, rx });
         let limits = document.runtime_limits_mut();

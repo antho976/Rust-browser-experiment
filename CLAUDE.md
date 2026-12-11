@@ -87,8 +87,9 @@ marked `wisp:` in its source, listed in `vendor/README.md`, and the measurement 
 `blitz-vibey-script`) are carried in `vendor/` as copies of that revision: move them all
 together. Those two are workspace members, so `cargo test` and clippy cover them, the
 bindings' own upstream tests included. The layout engine (`taffy`) is a member as well, for
-its own tests. One crate of the script engine (`boa_ast`) is carried the same way, patched in
-by the engine's git address, and is a member too.
+its own tests. Two crates of the script engine (`boa_ast`, and `boa_gc`, its garbage
+collector) are carried the same way, patched in by the engine's git address, and are members
+too. `--stats` reports what the collector did (`gc_collections`, `gc_ms`).
 
 ## Commits
 
