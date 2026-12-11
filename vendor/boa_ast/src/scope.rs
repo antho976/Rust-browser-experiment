@@ -108,6 +108,9 @@ pub(crate) struct Inner {
     function: bool,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
+    // wisp: the scope of an arrow function, which has no `this` of its own
+    // (see `escape_this_in_enclosing_function_scope`)
+    arrow: Cell<bool>,
 
     context: Rc<ScopeContext>,
 }
@@ -166,6 +169,7 @@ impl Scope {
                 by_name: ByName::default(),
                 function: true,
                 this_escaped: Cell::new(false),
+                arrow: Cell::new(false),
                 context: Rc::default(),
             }),
         }
@@ -182,6 +186,7 @@ impl Scope {
                 by_name: ByName::default(),
                 function,
                 this_escaped: Cell::new(false),
+                arrow: Cell::new(false),
                 context: parent.inner.context.clone(),
                 outer: Some(parent),
             }),
@@ -390,6 +395,11 @@ impl Scope {
         }
     }
 
+    /// wisp: say that this is the scope of an arrow function.
+    pub fn set_arrow(&self) {
+        self.inner.arrow.set(true);
+    }
+
     /// Escape enclosing function environment's `this`.
     pub fn escape_this_in_enclosing_function_scope(&self) {
         let mut current = self;
@@ -398,7 +408,14 @@ impl Scope {
         loop {
             if crossed_function_border && current.is_function() {
                 current.inner.this_escaped.set(true);
-                return;
+                // wisp: an arrow inside an arrow reads the `this` of the function around
+                // both. Upstream stopped at the first function, the outer arrow, which has
+                // no `this` to keep: the function that has one was never told, kept none,
+                // and the inner arrow read the global object's. `() => () => this` in any
+                // method.
+                if !current.inner.arrow.get() {
+                    return;
+                }
             }
             if let Some(outer) = &current.inner.outer {
                 if current.is_function() {

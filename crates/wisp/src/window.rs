@@ -2739,6 +2739,30 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// The engine gave an arrow inside an arrow the global object as `this`, unless the outer
+    /// arrow named `this` too. GitHub's router reads a private member that way.
+    #[test]
+    fn an_arrow_in_an_arrow_has_the_this_of_the_function_around_both() {
+        let page = "<!doctype html><body><p id='out'>-</p><script>\
+            class Route { #name = 'private'; plain = 'plain'; get #read() { return this.#name; }\
+              two() { return () => () => this.plain; }\
+              three() { return () => () => () => this.#read; }\
+              mapped(list) { return list.map((each) => (more) => this.#name + each + more); }\
+              between() { return () => function () { return () => () => this.plain; }; } }\
+            const route = new Route();\
+            const literal = { plain: 'literal', make() { return () => () => this.plain; } };\
+            function Old() { this.plain = 'old'; }\
+            Old.prototype.make = function () { return () => { return () => this.plain; }; };\
+            document.getElementById('out').textContent = [route.two()()(), route.three()()()(), route.mapped([1])[0](2),\
+              route.between()().call({ plain: 'inner' })()(), literal.make()()(), new Old().make()()(),\
+              literal.make().call({ plain: 'no' }).call({ plain: 'no' }), (() => () => this === window)()()].join(' ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(&mut browser, "out", "plain private private12 inner literal old literal true");
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     #[test]
     fn a_mutation_observer_is_told_what_changed() {
         let page = "<!doctype html><body><div id='box' class='a'><span id='word'>one</span></div><div id='other'></div>\

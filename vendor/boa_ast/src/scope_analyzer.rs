@@ -1192,6 +1192,10 @@ impl BindingCollectorVisitor<'_> {
         } else {
             Scope::new(self.scope.clone(), true)
         };
+        // wisp: see `Scope::escape_this_in_enclosing_function_scope`
+        if arrow {
+            function_scope.set_arrow();
+        }
 
         let function_scopes = function_declaration_instantiation(
             body,
