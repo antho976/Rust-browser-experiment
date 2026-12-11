@@ -95,9 +95,9 @@ can use (not drawn), sheets a script makes, and a fix to the engine's `this`.
 engine's scopes got an index, `docs/perf/SCOPES-2026-12-11.md`) and 480 MiB. **GitHub's
 repository page loads**, with no script errors, at 2.4 s and 215 MiB. **YouTube's search
 results render** with their thumbnails (19 s, 760 MiB), and **its watch page renders**
-without playing (11.5 s, 630 MiB), which is where this phase was to end. Next: what is
-still wrong on those pages, the search page's CPU and memory, a canvas that draws, then
-drawing shadow trees.
+without playing, comments included (21.7 s, 770 MiB), which is where this phase was to
+end. Next: what a list item costs on those pages (CPU and memory), a canvas that draws,
+then drawing shadow trees.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -221,6 +221,8 @@ Things the readings showed and nobody has explained or acted on yet.
   threads for wall time; unmeasured.
 - The stripped binary is 44.9 MiB: 20.0 before the script engine, 30.5 with it, and 14.4
   more for `Intl`'s data in every locale. A smaller set of locales has not been tried.
+- YouTube's check of the browser now and then reaches the engine's limit on the values
+  calls hold, thirteen calls deep (`docs/perf/SITES-2026-12-11.md`, eighth round).
 - A canvas takes every drawing call and draws nothing; no WebGL
   (`docs/perf/SITES-2026-12-11.md`, seventh round).
 - `Intl`: no `RelativeTimeFormat`, no currencies or units (the engine refuses them), no

@@ -2912,6 +2912,45 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// A flex container that shrinks to fit was as wide as the flex bases of its items: with
+    /// `flex: 1 1 0px` around a word, or `overflow: hidden` on it, no wider than nothing, and
+    /// the word was not seen (the channel's name on YouTube's watch page). It is as wide as
+    /// what the items hold. Every width here is the one Chromium gives.
+    #[test]
+    fn a_flex_container_that_shrinks_to_fit_is_as_wide_as_what_its_items_hold() {
+        let page = "<!doctype html><body style='margin:0; width:800px'><style>\
+            .i { display: inline-flex; vertical-align: top }\
+            .f { display: flex }\
+            b { display: block; width: 50px; height: 10px; flex: none }\
+            .g { overflow: hidden; flex: 1 1 0px }\
+            </style><p id='out'>-</p>\
+            <div class='i' id='two'><div class='g'><b></b></div><div style='flex:1 1 0px'><b style='width:70px'></b></div></div><br>\
+            <div class='i' id='basis'><div style='overflow:auto; flex:2 1 10px'><b></b></div><div style='flex:0 0 20px'></div></div><br>\
+            <div class='i' id='wrap' style='flex-wrap:wrap'><div class='g'><b></b></div><div class='g'><b></b></div></div><br>\
+            <div class='i' id='column' style='flex-direction:column'><div class='g'><b></b></div><div style='flex:1 1 0px'><b></b></div></div><br>\
+            <div class='f' style='width:300px'><div id='given' class='g'><b></b></div><div style='flex:1 1 0px'><b style='width:70px'></b></div></div>\
+            <div class='f'><div id='item' class='f'><div class='g'><b></b></div></div><div id='rest' style='flex:1'><b></b></div></div>\
+            <div class='i' id='capped' style='max-width:60px'><div class='g'><b style='width:100px'></b></div></div><br>\
+            <div class='i' id='sized'><div class='g' style='width:40px'><b></b></div></div><br>\
+            <div class='i' id='limits'><div class='g' style='min-width:80px'><b></b></div><div class='g' style='max-width:20px'><b></b></div></div><br>\
+            <div class='i' id='gaps' style='gap:10px; padding:5px'><div class='g' style='margin:0 3px'><b></b></div><div style='overflow:hidden; flex:3 1 0px'><b></b></div></div><br>\
+            <div style='position:relative; height:20px'><div class='f' id='placed' style='position:absolute; left:0; top:0'><div class='g'><b></b></div></div></div>\
+            <div class='f' style='flex-direction:column; align-items:flex-start'><div id='start' class='f'><div class='g'><b></b></div><div style='flex:none; width:10px'></div></div></div>\
+            <div style='float:left' class='f' id='floated'><div class='g'><b></b></div></div>\
+            <script>\
+            const wide = (id) => id + ' ' + Math.round(document.getElementById(id).getBoundingClientRect().width);\
+            const ids = ['two', 'basis', 'wrap', 'column', 'given', 'item', 'rest', 'capped', 'sized', 'limits', 'gaps', 'placed', 'start', 'floated'];\
+            document.getElementById('out').textContent = ids.map(wide).join(', ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "two 120, basis 70, wrap 100, column 50, given 150, item 50, rest 750, capped 60, sized 40, limits 100, gaps 126, placed 50, start 60, floated 50",
+        );
+    }
+
     /// A handler written in the markup ran only for `<body onload>`.
     #[test]
     fn a_handler_written_in_the_markup_runs() {

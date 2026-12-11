@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-# `vendor/boa_ast` is named so that the engine's own tests of what Wisp changed in it run with
-# the rest (the two Blitz crates in `vendor/` are members already, as `wisp` depends on them
-# by path).
-members = ["crates/wisp", "vendor/boa_ast"]
+# `vendor/boa_ast` and `vendor/taffy` are named so that their own tests of what Wisp changed
+# in them run with the rest (the two Blitz crates in `vendor/` are members already, as `wisp`
+# depends on them by path).
+members = ["crates/wisp", "vendor/boa_ast", "vendor/taffy"]
 
 [workspace.package]
 edition = "2024"
@@ -30,6 +30,7 @@ codegen-units = 16
 fontique = { path = "vendor/fontique" }
 anyrender_vello_cpu = { path = "vendor/anyrender_vello_cpu" }
 vello_cpu = { path = "vendor/vello_cpu" }
+taffy = { path = "vendor/taffy" }
 
 # One crate of the script engine, for the same reason (docs/perf/SCOPES-2026-12-11.md).
 [patch."https://github.com/DioxusLabs/boa"]
