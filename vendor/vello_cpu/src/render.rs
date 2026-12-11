@@ -37,8 +37,8 @@ use vello_common::transforms::{RootTransforms, Transforms};
 use vello_common::util::into_fast_path_rect;
 
 #[cfg(feature = "text")]
-// wisp: 1024, not 4096. A page is allocated whole (width x height x 4 bytes) the first time a
-// glyph is cached: 64 MiB at 4096, 4 MiB at 1024, and more pages are added as they fill.
+// wisp: 512, not 4096. A page is allocated whole (width x height x 4 bytes) the first time a
+// glyph is cached: 64 MiB at 4096, 1 MiB at 512, and more pages are added as they fill.
 pub(crate) const DEFAULT_GLYPH_ATLAS_SIZE: u16 = 512;
 
 /// Persistent resources required by Vello CPU for rendering.

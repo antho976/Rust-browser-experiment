@@ -18,9 +18,9 @@ profile = ["dep:pprof"]
 [dependencies]
 blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["svg", "woff", "system-fonts", "floats", "text-transform-icu"] }
 blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false }
-blitz-net = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["http2", "cookies"] }
+blitz-net = { path = "../../vendor/blitz-net", default-features = false, features = ["http2", "cookies", "cache"] }
 blitz-paint = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["svg"] }
-blitz-vibey-script = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb" }
+blitz-vibey-script = { path = "../../vendor/blitz-vibey-script" }
 blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false }
 anyrender = "0.16.0"
 anyrender_vello_cpu = { version = "0.20.0", features = ["softbuffer_window_renderer"] }
@@ -28,6 +28,8 @@ blitz-shell = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c
 keyboard-types = "0.8"
 winit = "=0.31.0-beta.5"
 peniko = "0.6.0"
+# The engine's own text library, named here only to build the font setup documents share.
+parley = { version = "0.14", default-features = false, features = ["std", "system"] }
 png = "0.18"
 tokio = { version = "1.42", features = ["rt-multi-thread", "time"] }
 url = "2.5"

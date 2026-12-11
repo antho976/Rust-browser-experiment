@@ -1,0 +1,32 @@
+# wisp: a copy of `packages/blitz-net` from https://github.com/DioxusLabs/blitz at revision
+# 0d1c3fbf2a1c736dff96950c8863483086d708cb (MIT OR Apache-2.0), carried here because Wisp
+# changes it. Every change is marked `wisp:` in the source; ../README.md lists them.
+# `blitz-traits` below must stay on the revision `crates/wisp` uses.
+[package]
+name = "blitz-net"
+description = "Blitz networking"
+version = "0.3.0-beta.7"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/DioxusLabs/blitz"
+edition = "2024"
+publish = false
+
+[features]
+http2 = ["reqwest/http2"]
+cookies = ["reqwest/cookies"]
+multipart = ["reqwest/multipart", "reqwest/stream", "reqwest-middleware?/multipart"]
+cache = ["dep:reqwest-middleware", "dep:http-cache-reqwest", "dep:http-cache"]
+tracing = ["dep:tracing"]
+
+[dependencies]
+blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false }
+
+tokio = { version = "1.42", features = ["sync", "time"] }
+reqwest = { version = "0.13", default-features = false, features = ["charset", "form", "rustls"] }
+data-url = "0.3.1"
+
+reqwest-middleware = { version = "0.5.1", default-features = false, optional = true, features = ["form"] }
+http-cache-reqwest = { version = "=1.0.0-alpha.6", default-features = false, optional = true, features = ["manager-cacache"] }
+http-cache = { version = "=1.0.0-alpha.6", default-features = false, optional = true, features = ["url-standard"] }
+
+tracing = { version = "0.1.40", optional = true }

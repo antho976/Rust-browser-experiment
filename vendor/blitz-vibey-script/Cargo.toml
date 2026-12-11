@@ -1,0 +1,40 @@
+# wisp: a copy of `packages/blitz-vibey-script` from https://github.com/DioxusLabs/blitz at
+# revision 0d1c3fbf2a1c736dff96950c8863483086d708cb (MIT OR Apache-2.0), carried here because
+# Wisp changes it. Every change is marked `wisp:` in the source; ../README.md lists them.
+# The Blitz crates below must stay on the revision `crates/wisp` uses.
+[package]
+name = "blitz-vibey-script"
+description = "JavaScript execution for Blitz using the Boa engine"
+version = "0.3.0-beta.7"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/DioxusLabs/blitz"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+tracing = ["dep:tracing", "blitz-dom/tracing"]
+
+[dependencies]
+blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["autofocus"] }
+blitz-html = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false }
+blitz-traits = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false }
+
+# `annex-b`: the web-compatibility parts of the language every browser implements.
+boa_engine = { version = "0.22", git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd", features = ["annex-b"] }
+boa_runtime = { version = "0.22", git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
+boa_gc = { version = "0.22", git = "https://github.com/DioxusLabs/boa", rev = "781f6b1329e340febcc1ef38e760e717b3f322cd" }
+
+markup5ever = "0.40.0"
+style = { version = "0.25.0", package = "stylo" }
+
+keyboard-types = "0.8"
+log = "0.4"
+url = "2.5.0"
+data-url = "0.3.1"
+web-time = "1"
+tracing = { version = "0.1.40", optional = true }
+
+# The upstream tests, less the one that needs the Blitz repository's Preact example.
+[dev-dependencies]
+blitz-dom = { git = "https://github.com/DioxusLabs/blitz", rev = "0d1c3fbf2a1c736dff96950c8863483086d708cb", default-features = false, features = ["system-fonts", "text-transform-icu"] }
