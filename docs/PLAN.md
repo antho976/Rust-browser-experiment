@@ -89,11 +89,12 @@ methods, headers and bodies under a same-origin rule (CORS, no cookies across or
 `XMLHttpRequest`, `AbortController`, `EventTarget`, `TreeWalker`, attributes as properties;
 then custom elements that come to life, a `MutationObserver` that reports, scripts a script
 adds, `Range`, the DOM's prototypes as pages expect them, each element with the properties
-of its own tag only, request bodies as bytes. **YouTube's home page renders**, with no script
-errors, at about 6 s of CPU (20.6 before the engine's scopes got an index,
-`docs/perf/SCOPES-2026-12-11.md`) and 480 MiB; GitHub shows its header and file list and
-stops on four errors. Next: more of YouTube's page under the profiler, its memory first, then
-`crypto` and `Intl` for GitHub, then YouTube's watch and search pages.
+of its own tag only, request bodies as bytes; then `crypto`, `Intl`, shadow trees a script
+can use (not drawn), sheets a script makes, and a fix to the engine's `this`.
+**YouTube's home page renders**, with no script errors, at about 6 s of CPU (20.6 before the
+engine's scopes got an index, `docs/perf/SCOPES-2026-12-11.md`) and 480 MiB. **GitHub's
+repository page loads**, with no script errors, at 2.4 s and 215 MiB. Next: YouTube's memory,
+its watch and search pages, more sites, then drawing shadow trees.
 
 ### 4. Media
 `<video>` and audio for plain files, then Media Source Extensions for streaming. Decoders will
@@ -215,7 +216,13 @@ Things the readings showed and nobody has explained or acted on yet.
   wakeup. Coalescing them is untried.
 - Blitz's `parallel-construct` (text layout on several threads) is off. It trades CPU time and
   threads for wall time; unmeasured.
-- The stripped binary is 30.2 MiB (20.0 before the script engine). Unexamined.
+- The stripped binary is 44.9 MiB: 20.0 before the script engine, 30.5 with it, and 14.4
+  more for `Intl`'s data in every locale. A smaller set of locales has not been tried.
+- Shadow trees are not drawn (`docs/perf/SITES-2026-12-11.md`, fourth round).
+- `Intl.RelativeTimeFormat` is missing from the engine, `Intl.Segmenter` by word has no
+  data, and there is no `crypto.subtle`.
+- GitHub's repository page waits out the 20 s limit of a load for something that never
+  arrives.
 - Firefox has no fair at-rest reading (`docs/perf/REST-2026-12-10.md`); neither Firefox nor
   Chromium has been run with huge pages off, which would say how much of their memory on this
   machine is the same effect Wisp had.

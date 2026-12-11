@@ -474,7 +474,12 @@
         };
 
         class CSSStyleSheet extends StyleSheet {
-            constructor() {
+            constructor(options) {
+                // wisp: a sheet a script makes (`new CSSStyleSheet()`) is the embedder's to
+                // make, if it has said how. The sheets here each belong to an element.
+                if (!constructing && typeof __blitz_constructed_sheet === "function") {
+                    return __blitz_constructed_sheet(options);
+                }
                 super();
             }
             get cssRules() {

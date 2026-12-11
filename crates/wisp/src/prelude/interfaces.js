@@ -32,7 +32,7 @@
     Object.defineProperty(stub, Symbol.hasInstance, { configurable: true, value: isOne });
   }
   // These name nothing that can be told apart yet: nothing is an instance of them.
-  for (const name of ("HTMLUnknownElement SVGSVGElement ShadowRoot NodeList HTMLCollection CDATASection " +
+  for (const name of ("HTMLUnknownElement SVGSVGElement NodeList HTMLCollection CDATASection " +
       "ProcessingInstruction DocumentType Attr CSSStyleDeclaration MediaQueryList").split(" ")) make(name);
   // And these name one object each, or two.
   const only = {

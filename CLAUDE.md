@@ -50,7 +50,10 @@ screenshots byte for byte. Ask a page's scripts what they see with
 `--headless --eval '<js>' <page>`. `WISP_JS_LOG=1` prints every script error of a headless
 load with its stack, and gives them to the `--eval` expression as `wispErrors`: a site that
 serves different code on each load has to be asked about its errors in the load that had
-them. A headless load runs a page's timers for 250 ms and stops; `--settle <ms>` lets a page
+them. It also prints `console.error` and `console.warn`, and each request a script makes with
+what came of it. `WISP_JS_FIRST=<file>` runs a script of yours before any of the page's, to
+wrap what the page will call; `bench/probes/` has two, for errors a page catches itself. A
+headless load runs a page's timers for 250 ms and stops; `--settle <ms>` lets a page
 that builds itself over seconds (YouTube) finish first.
 
 ## Performance is the point

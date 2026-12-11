@@ -2763,6 +2763,56 @@ mod tests {
         assert_eq!(active(&browser).js_errors, 0);
     }
 
+    /// A shadow tree exists for scripts and is not drawn: the element keeps showing its own
+    /// children.
+    #[test]
+    fn a_shadow_tree_is_there_for_scripts() {
+        let page = "<!doctype html><body><p id='out'>-</p><x-card id='card'><b slot='title'>Title</b>body text</x-card>\
+            <div id='plain'></div><script>\
+            const said = []; let wrapped = 0;\
+            const before = Element.prototype.attachShadow;\
+            Element.prototype.attachShadow = function (init) { wrapped++; return before.call(this, init); };\
+            customElements.define('x-card', class extends HTMLElement {\
+              constructor() { super(); this.root = this.attachShadow({ mode: 'open' });\
+                this.root.innerHTML = '<h2 id=\"head\"><slot name=\"title\"></slot></h2><slot>empty</slot><slot name=\"none\"><i>fallback</i></slot>'; } });\
+            const card = document.getElementById('card'), root = card.shadowRoot;\
+            const [title, rest, none] = root.querySelectorAll('slot');\
+            said.push(root === card.root, root instanceof ShadowRoot, root instanceof DocumentFragment, root.host === card, root.mode);\
+            said.push(root.getElementById('head').localName, root.firstChild.getRootNode() === root, document.getElementById('head'));\
+            said.push(title.assignedElements().map((e) => e.textContent).join(), rest.assignedNodes().map((n) => n.textContent).join());\
+            said.push(none.assignedNodes().length, none.assignedNodes({ flatten: true })[0].textContent, card.firstChild.assignedSlot === title);\
+            let twice = 'allowed'; try { card.attachShadow({ mode: 'open' }); } catch (error) { twice = error.name; }\
+            let img = 'allowed'; try { document.createElement('img').attachShadow({ mode: 'open' }); } catch (error) { img = error.name; }\
+            const closed = document.getElementById('plain').attachShadow({ mode: 'closed' });\
+            said.push(twice, img, closed.mode, document.getElementById('plain').shadowRoot, 'attachShadow' in document.createElement('i'));\
+            const sheet = new CSSStyleSheet();\
+            sheet.replaceSync('#out { margin-left: 21px } /* } */ @media (min-width: 1px) { b { top: 0 } } @import \"x.css\";');\
+            sheet.insertRule('#out { margin-top: 5px }', 1);\
+            root.adoptedStyleSheets = [sheet];\
+            said.push(sheet instanceof CSSStyleSheet, sheet.cssRules.length, sheet.cssRules[1].selectorText, root.adoptedStyleSheets.length);\
+            said.push(getComputedStyle(document.getElementById('out')).marginLeft);\
+            document.adoptedStyleSheets.push(sheet);\
+            said.push(getComputedStyle(document.getElementById('out')).marginLeft);\
+            sheet.deleteRule(0);\
+            said.push(getComputedStyle(document.getElementById('out')).marginLeft, getComputedStyle(document.getElementById('out')).marginTop);\
+            document.adoptedStyleSheets = [];\
+            said.push(getComputedStyle(document.getElementById('out')).marginTop, document.querySelectorAll('style').length);\
+            const inner = card.attachInternals();\
+            inner.states.add('open');\
+            said.push(inner.shadowRoot === root, inner.states.has('open'), inner instanceof ElementInternals, wrapped);\
+            document.getElementById('out').textContent = said.join(' ');\
+        </script>";
+        let root = serve(vec![("/", NONE, 200, page.into())]);
+        let mut browser = browser_at(root);
+        wait_for_text(
+            &mut browser,
+            "out",
+            "true true true true open h2 true  Title body text 0 fallback true NotSupportedError NotSupportedError \
+             closed  true true 4 #out 1 0px 21px 0px 5px 16px 0 true true true 4",
+        );
+        assert_eq!(active(&browser).js_errors, 0);
+    }
+
     #[test]
     fn random_values_and_identifiers() {
         let page = "<!doctype html><body><p id='out'>-</p><script>\

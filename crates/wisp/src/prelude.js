@@ -119,7 +119,7 @@
     "HTMLPreElement HTMLScriptElement HTMLSelectElement HTMLSlotElement HTMLSpanElement " +
     "HTMLStyleElement HTMLTableElement HTMLTemplateElement HTMLTextAreaElement " +
     "HTMLTitleElement HTMLUListElement HTMLVideoElement HTMLUnknownElement SVGSVGElement " +
-    "ShadowRoot NodeList HTMLCollection"
+    "NodeList HTMLCollection"
   ).split(" "), true);
   onDemand("interfaces", ("CDATASection ProcessingInstruction DocumentType Attr " +
     "CSSStyleDeclaration MediaQueryList Location History Navigator Screen Performance Storage").split(" "));
@@ -140,6 +140,10 @@
   members(Document.prototype, "dom", "document", "implementation");
   onDemand("dom", ["Audio"]);
   onDemand("crypto", ["crypto", "Crypto"]);
+  onDemand("shadow", ["ShadowRoot", "ElementInternals", "CustomStateSet"], true);
+  members(Element.prototype, "shadow", "element", "attachShadow shadowRoot assignedSlot attachInternals");
+  members(Document.prototype, "shadow", "document", "adoptedStyleSheets");
+  globalThis.__blitz_constructed_sheet = (options) => part("shadow").sheet(options);
   onDemand("range", ["Range"]);
   members(Document.prototype, "range", "document", "createRange");
   members(Element.prototype, "dom", "element", "insertAdjacentHTML insertAdjacentElement insertAdjacentText");
