@@ -13,6 +13,14 @@ pub struct Usage {
     pub rss_kib: u64,
     /// Proportional set size now: shared pages divided among their users, in KiB.
     pub pss_kib: u64,
+    /// Resident memory that is this process's alone and backed by no file (`RssAnon`), in KiB:
+    /// the heap and the stacks. The one memory reading that does not move with where the
+    /// binary sits or what the file cache holds, so the one to compare two builds by.
+    pub anon_kib: u64,
+    /// Resident pages of files and shared memory (`RssFile` + `RssShmem`), in KiB: the binary,
+    /// libraries, fonts. The kernel maps a file's neighbouring cached pages along with the one
+    /// asked for, so the same binary reads 7 MiB from a RAM disk and 21 MiB from a disk.
+    pub file_kib: u64,
     /// CPU time in user mode, all threads, in milliseconds.
     pub user_ms: u64,
     /// CPU time in the kernel, all threads, in milliseconds.
@@ -41,6 +49,8 @@ pub fn usage() -> Usage {
         peak_rss_kib: field_kib(&status, "VmHWM:"),
         rss_kib: field_kib(&status, "VmRSS:"),
         pss_kib: field_kib(&rollup, "Pss:"),
+        anon_kib: field_kib(&status, "RssAnon:"),
+        file_kib: field_kib(&status, "RssFile:") + field_kib(&status, "RssShmem:"),
         user_ms: ms(ru.ru_utime),
         sys_ms: ms(ru.ru_stime),
         threads: field_kib(&status, "Threads:"),

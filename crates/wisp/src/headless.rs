@@ -80,12 +80,14 @@ pub fn run(opts: Options) -> Result<(), String> {
                 "{{\"url\":{:?},\"fetch_ms\":{:.1},\"parse_ms\":{:.1},\"resources_ms\":{:.1},",
                 "\"layout_ms\":{:.1},\"paint_ms\":{:.1},\"total_ms\":{:.1},\"passes\":{},",
                 "\"unfinished\":{},\"doc_height\":{:.0},\"painted\":[{},{}],",
-                "\"peak_rss_kib\":{},\"rss_kib\":{},\"pss_kib\":{},\"user_ms\":{},\"sys_ms\":{},",
+                "\"peak_rss_kib\":{},\"rss_kib\":{},\"pss_kib\":{},\"anon_kib\":{},\"file_kib\":{},",
+                "\"user_ms\":{},\"sys_ms\":{},",
                 "\"threads\":{},\"scripts\":{},\"script_fetch_ms\":{:.1},\"script_ms\":{:.1},\"js_errors\":{}}}"
             ),
             page.url, t.fetch_ms, t.parse_ms, t.resources_ms, t.layout_ms, paint_ms, total_ms,
             t.passes, t.unfinished, doc_height, px_w, px_h,
-            usage.peak_rss_kib, usage.rss_kib, usage.pss_kib, usage.user_ms, usage.sys_ms,
+            usage.peak_rss_kib, usage.rss_kib, usage.pss_kib, usage.anon_kib, usage.file_kib,
+            usage.user_ms, usage.sys_ms,
             usage.threads, t.script.external, t.script_fetch_ms, t.script.ms, t.script.errors,
         );
     }

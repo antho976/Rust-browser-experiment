@@ -19,6 +19,36 @@ use url::Url;
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Ask the kernel for memory 4 KiB at a time, not 2 MiB.
+///
+/// Where transparent huge pages are set to `always` (Arch and its relatives; most others say
+/// `madvise`, and nothing changes there), the first byte written to any 2 MiB of the heap makes
+/// all 2 MiB resident. That held 19 MiB for a page with three boxes that touches 10, and 49 MiB
+/// for the article against 22. Small pages cost page faults instead: 6 to 13 % more CPU on a
+/// cold load, none on a scroll frame (`docs/perf/MEMORY-2026-12-10.md`). `WISP_HUGE_PAGES=1`
+/// leaves the system's setting alone.
+///
+/// It runs from `.init_array`, before the first allocation, because pages already handed out
+/// keep their size. Nothing here may allocate.
+#[cfg(target_os = "linux")]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static SMALL_PAGES: extern "C" fn() = {
+    extern "C" fn small_pages() {
+        // SAFETY: `getenv` is handed a NUL-terminated name and its answer is only read, before
+        // any other thread exists; `prctl` with this option takes plain numbers and changes one
+        // flag of this process.
+        unsafe {
+            let asked = libc::getenv(c"WISP_HUGE_PAGES".as_ptr());
+            if !asked.is_null() && *asked == b'1' as libc::c_char {
+                return;
+            }
+            libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+        }
+    }
+    small_pages
+};
+
 const USAGE: &str = "\
 wisp [options] <url or file>
 

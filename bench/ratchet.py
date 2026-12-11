@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Fail when Wisp costs more than the checked-in ceilings.
 
-For each corpus page: the CPU a cold load takes, the memory it peaks at, and what one frame of
-scrolling costs. All three are read from Wisp itself (`--stats`, `--scroll-frames`): its own
-CPU clock and the kernel's high-water mark for its memory, which a sampler outside the process
-can miss in a load this short. The ceilings in bench/ceilings.json are this machine's readings
-plus a margin for noise; they only ever go down.
+For each corpus page: the CPU a cold load takes, the memory it holds when the page is painted,
+and what one frame of scrolling costs. All three are read from Wisp itself (`--stats`,
+`--scroll-frames`): its own CPU clock and the kernel's count of its private memory (`RssAnon`:
+heap and stacks). Not the peak resident set: that includes pages of the binary and of fonts,
+and how many of those the kernel maps depends on what the file cache holds, so the same build
+read 33, 36 and 45 MiB for one page depending on where its file sat. The ceilings in
+bench/ceilings.json are this machine's readings plus a margin for noise; they only ever go
+down.
 
   bench/ratchet.py            # check; exit 1 if a ceiling is passed
   bench/ratchet.py --lower    # rewrite the ceilings from this run where it is below them
@@ -28,7 +31,7 @@ CEILINGS = HERE / "ceilings.json"
 RUNS = 9
 # A ceiling is the reading plus this much: run-to-run spread on one machine is a few per cent
 # for CPU time and under one per cent for memory.
-MARGIN = {"cpu_ms": 1.12, "peak_rss_mib": 1.03, "scroll_frame_ms": 1.12}
+MARGIN = {"cpu_ms": 1.12, "anon_mib": 1.03, "scroll_frame_ms": 1.12}
 PAGE_NAMES = ["hello", "article", "table", "cards", "app"]
 
 
@@ -63,7 +66,7 @@ def measure(wisp):
             frames.append(json.loads(out.splitlines()[0])["frame_p50_ms"])
         readings[page] = {
             "cpu_ms": statistics.median(load["user_ms"] + load["sys_ms"] for load in loads),
-            "peak_rss_mib": round(statistics.median(load["peak_rss_kib"] for load in loads) / 1024, 1),
+            "anon_mib": round(statistics.median(load["anon_kib"] for load in loads) / 1024, 2),
             "scroll_frame_ms": statistics.median(frames),
         }
     return readings
@@ -84,7 +87,11 @@ def main():
         return 0
 
     readings = measure(args.wisp)
-    ceilings = {} if args.reset else stored["pages"]
+    # A metric this script no longer reads is dropped from the file on the next --lower.
+    ceilings = {} if args.reset else {
+        page: {metric: value for metric, value in values.items() if metric in MARGIN}
+        for page, values in stored["pages"].items()
+    }
     failed = False
     print("| page | metric | reading | ceiling | |")
     print("|---|---|---|---|---|")
