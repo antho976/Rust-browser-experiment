@@ -1,0 +1,122 @@
+{
+ "meta": {
+  "when": "2026-12-10 19:06:36",
+  "viewport": [
+   1280,
+   800
+  ],
+  "runs": 3,
+  "settle_s": 8,
+  "watch_s": 20
+ },
+ "runs": [
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 64182,
+   "anon_kib": 45292,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "article",
+   "run": 0
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 114.64039091096538,
+   "wakeups_per_s": 3550.833769644709,
+   "pss_kib": 797429,
+   "anon_kib": 575594,
+   "procs": 18,
+   "threads": 331,
+   "browser": "firefox",
+   "page": "article",
+   "run": 0
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.6008328773037714,
+   "wakeups_per_s": 90.70967162754492,
+   "pss_kib": 254680,
+   "anon_kib": 167173,
+   "procs": 14,
+   "threads": 139,
+   "browser": "chromium",
+   "page": "article",
+   "run": 0
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 66473,
+   "anon_kib": 45292,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "article",
+   "run": 1
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 97.42051874164288,
+   "wakeups_per_s": 3408.0336497268263,
+   "pss_kib": 776119,
+   "anon_kib": 555047,
+   "procs": 18,
+   "threads": 328,
+   "browser": "firefox",
+   "page": "article",
+   "run": 1
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.5866775200902515,
+   "wakeups_per_s": 89.35849782105542,
+   "pss_kib": 254185,
+   "anon_kib": 170941,
+   "procs": 14,
+   "threads": 136,
+   "browser": "chromium",
+   "page": "article",
+   "run": 1
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.0,
+   "wakeups_per_s": 0.0,
+   "pss_kib": 68487,
+   "anon_kib": 47336,
+   "procs": 1,
+   "threads": 3,
+   "browser": "wisp",
+   "page": "article",
+   "run": 2
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 96.88642834614389,
+   "wakeups_per_s": 3490.128986884776,
+   "pss_kib": 785314,
+   "anon_kib": 564691,
+   "procs": 18,
+   "threads": 329,
+   "browser": "firefox",
+   "page": "article",
+   "run": 2
+  },
+  {
+   "ok": true,
+   "cpu_ms_per_s": 0.575207975710835,
+   "wakeups_per_s": 89.25468676103834,
+   "pss_kib": 249834,
+   "anon_kib": 167021,
+   "procs": 14,
+   "threads": 138,
+   "browser": "chromium",
+   "page": "article",
+   "run": 2
+  }
+ ]
+}

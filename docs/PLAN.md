@@ -23,9 +23,13 @@ in-process profiler, and the first comparison. See `docs/perf/BASELINE-2026-12-1
 
 ### 1. The static web
 - [x] fetch, parse, style, lay out, paint (headless)
-- [ ] a window: page view, scrolling, links, back and forward, a URL bar
-- [ ] steady-state readings: memory at rest, wakeups per second at idle, frame times on scroll
-- [ ] text encodings other than UTF-8; a disk cache; error pages
+- [x] a window: page view, wheel scrolling, links, back and forward, reload, a URL bar
+      (2026-12-10; the toolbar is a page the engine renders, painting is on the CPU)
+- [x] at-rest readings: memory, CPU and wakeups with a window open (`bench/rest.py`)
+- [ ] frame times while scrolling
+- [ ] the window's gaps: keyboard scrolling, find in page, tabs, a loading state the eye can
+      follow, scrolling to `#fragment` on load, back to a scrolled position
+- [ ] text encodings other than UTF-8; a disk cache
 - [ ] a ratchet: checked-in ceilings for CPU ms and peak memory per corpus page, checked in CI
 
 Done when Wikipedia, Hacker News and docs.rs are comfortable to read, and the budgets below
@@ -68,7 +72,9 @@ Cold launch to first viewport painted, from `bench/measure.py`:
 | table | 160 ms | 160 ms | 100 MiB (today 134: over budget, see leads) |
 | cards | 100 ms | 100 ms | 75 MiB |
 
-Budgets for a window (memory at rest, idle wakeups, scroll frames) are set when it exists.
+A window at rest on a static page, from `bench/rest.py`: 0 wakeups per second, under
+1 CPU ms per minute, and no more than 10 MiB above the page's headless peak (article: 65 MiB
+today against 55, at the edge). A scroll-frame budget waits for a way to measure frames.
 
 ## Open leads
 
@@ -80,9 +86,16 @@ Things the first readings showed and nobody has explained yet.
   font list, ICU data, the user-agent stylesheets, the network runtime.
 - Creating a document costs about 13 ms before any HTML is parsed (14 of the tiny page's 17 ms).
   Unprofiled; the system font list is the first suspect.
+- A page is parsed on the window's thread when its bytes arrive: tens of milliseconds during
+  which the window cannot react. Parsing on another thread is untried.
+- Every page builds its own font context (the 13 ms above, and its memory). Blitz lets documents
+  share one; untried.
+- The wheel does nothing until the pointer has moved inside the window: the shell tracks the
+  pointer from its first move, not from its entering. Upstream gap in `blitz-shell`.
 - A live Wikipedia article ran 12 style-and-layout passes while its resources arrived, one per
   wakeup. Coalescing them is untried.
 - Blitz's `parallel-construct` (text layout on several threads) is off. It trades CPU time and
   threads for wall time; unmeasured.
 - The stripped binary is 17.7 MiB. Unexamined.
+- Firefox has no fair at-rest reading (`docs/perf/REST-2026-12-10.md`).
 - The fontique fix in `vendor/` belongs upstream (linebender/parley).

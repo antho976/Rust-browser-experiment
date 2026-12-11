@@ -38,6 +38,7 @@ FIREFOX_PREFS = {
     "toolkit.telemetry.reportingpolicy.firstRun": False,
     "app.update.enabled": False,
     "browser.startup.homepage_override.mstone": "ignore",
+    "browser.sessionstore.resume_from_crash": False,
 }
 
 

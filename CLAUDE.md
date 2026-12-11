@@ -7,9 +7,14 @@ first: the phases, the rules of the experiment, the budgets and the open leads.
 
 ```sh
 cargo build --release
+cargo test
 cargo clippy --all-targets -- -D warnings
-bench/measure.py --browsers wisp          # the corpus, Wisp only: about 10 s
+bench/measure.py --browsers wisp          # cold load of the corpus, Wisp only: about 10 s
+bench/rest.py --browsers wisp             # a window at rest, in a hidden compositor
 ```
+
+`cargo test` drives the browser document (toolbar, navigation, scrolling) with no window: put
+new window behaviour there first.
 
 Look at what it painted: `target/release/wisp --headless --screenshot out.png <page>` and read
 the PNG. A change that alters rendering says so; one that should not is checked by comparing
@@ -30,7 +35,10 @@ screenshots byte for byte.
 ## Never open a window on the desktop
 
 Tests and measurements run headless. When a real window is needed, open it only inside a
-virtual compositor (`kwin_wayland --virtual`), never on the owner's screen.
+virtual compositor (`kwin_wayland --virtual --no-lockscreen --socket=<name>`, then run with
+`WAYLAND_DISPLAY=<name>` and no `DISPLAY`), never on the owner's screen, and wrap the run in
+`timeout`. With `WISP_SHOT=<png>` set, F12 writes what the window shows to that file. The owner
+opens it on their own screen, or asks for it.
 
 ## Dependencies
 
